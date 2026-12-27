@@ -857,7 +857,7 @@ const toast = t => { $('#toast')?.remove(); const e = document.createElement('di
 // ==== google.js
 // Direkte Verbindung zu Google Health. Läuft nur unter der eigenen Adresse der App, nicht innerhalb von Claude.
 // Der Browser fragt Google selbst; dazwischen liegt kein Server. Gelesen wird nur, geschrieben nie.
-const GOOGLE_ID = ''; // öffentliche Kennung der App bei Google, kein Geheimnis
+const GOOGLE_ID = '510462092647-2gh21m21jmsd4tar7es1u9mot0sbumgm.apps.googleusercontent.com'; // öffentliche Kennung der App bei Google, kein Geheimnis
 const Google = (() => {
   const API = 'https://health.googleapis.com/v4/users/me/dataTypes/', RECHT = 'https://www.googleapis.com/auth/googlehealth.', RECHTE = ['sleep', 'activity_and_fitness', 'health_metrics_and_measurements'].map(r => RECHT + r + '.readonly');
   const UHR = 'users/me/dataSourceFamilies/google-wearables', adresse = () => location.origin + location.pathname, merker = (s, k, v) => { try { if (v === undefined) return s.getItem(k); v === null ? s.removeItem(k) : s.setItem(k, v); } catch { return null; } };
