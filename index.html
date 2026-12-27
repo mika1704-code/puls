@@ -246,13 +246,18 @@ const Scores = (() => {
   const G = g => BANISTER[g] ? g : 'neutral';
   const stauche = (roh, g) => { const [o, k] = SKALA[G(g)]; return Math.min(21, 21 * Math.log1p(roh / k) / Math.log1p(o / k)); };
   const lastProAzm = g => (lastProMinute((.4 + .6) / 2, g) + lastProMinute((.6 + .84) / 2, g) / 2) / 2;
-  function lastEinheit(e, ruhe, max, g) {
-    const dauer = zahlS(e.dauer_min), avg = zahlS(e.hf_avg), spitze = zahlS(e.hf_max);
-    if (!dauer || !avg || !ruhe || !max) return null;
+  function lastEinheit(e, ruhe, max, g) { // e.minutenpuls: Puls je Minute der Einheit, Lücken 0 oder null
+    const dauer = zahlS(e.dauer_min), avg = zahlS(e.hf_avg), spitze = zahlS(e.hf_max), da = (e.minutenpuls || []).filter(h => zahlS(h));
+    if (!dauer || !ruhe || !max) return null;
+    if (da.length && da.length >= .8 * e.minutenpuls.length) { // der Durchschnitt würde kräftige Abschnitte verschlucken
+      const roh = dauer * summe(da.map(h => lastProMinute(reserve(h, ruhe, max), g))) / da.length;
+      return { rohlast: roh, obergrenze: roh, wert: stauche(roh, g), aus: 'minutenpuls' };
+    }
+    if (!avg) return null;
     const x = reserve(avg, ruhe, max), roh = dauer * lastProMinute(x, g);
     let ober = null;
     if (spitze !== null && spitze >= avg) { const xm = reserve(spitze, ruhe, max); ober = Math.max(roh, xm > 0 ? dauer * lastProMinute(xm, g) * x / xm : 0); }
-    return { rohlast: roh, obergrenze: ober, wert: stauche(roh, g), reserve: x };
+    return { rohlast: roh, obergrenze: ober, wert: stauche(roh, g), aus: 'durchschnitt' };
   }
   const azmHoechstens = (e, ruhe, max) => {
     const d = zahlS(e.dauer_min) || 0, s = zahlS(e.hf_max); if (s === null) return 2 * d;
@@ -278,19 +283,19 @@ const Scores = (() => {
       }
     }
     azm = zahlS(azm);
-    let roh = 0, ober = 0, gezaehlt = 0, erklaert = 0, minutenSumme = 0, oberBekannt = true;
+    let roh = 0, ober = 0, gezaehlt = 0, erklaert = 0, minutenSumme = 0, oberBekannt = true, nurSchnitt = false;
     for (const e of einheiten) {
       minutenSumme += zahlS(e.dauer_min) || 0;
       const l = ok ? lastEinheit(e, ruhepuls, hfmax, g) : null;
       if (!l) { hinweise.push(`Einheit ${e.sport || 'ohne Namen'} ohne Puls, Dauer oder Ruhepuls: nicht einzeln berechnet`); continue; }
-      gezaehlt++; roh += l.rohlast;
+      gezaehlt++; roh += l.rohlast; if (l.aus === 'durchschnitt') nurSchnitt = true;
       if (l.obergrenze === null) oberBekannt = false; else ober += l.obergrenze;
       erklaert += azmHoechstens(e, ruhepuls, hfmax);
     }
     const rest = azm !== null ? Math.max(0, azm - erklaert) : 0, tr = zahlS(training_min);
     if (tr !== null && tr - minutenSumme >= 10) hinweise.push(`${(tr - minutenSumme).toFixed(0)} min Training ohne Pulsdaten zur Einheit` + (azm !== null ? '' : ', auch keine Aktivzonenminuten: Wert zu niedrig'));
     if (gezaehlt) {
-      hinweise.push('nur Durchschnittspuls: bei Intervallen zu niedrig' + (oberBekannt ? `, Einheiten allein höchstens ${stauche(ober, g).toFixed(1)}` : ''));
+      if (nurSchnitt) hinweise.push('nur Durchschnittspuls: bei Intervallen zu niedrig' + (oberBekannt ? `, Einheiten allein höchstens ${stauche(ober, g).toFixed(1)}` : ''));
       if (rest > 0) {
         const z = rest * lastProAzm(g); roh += z;
         hinweise.push(`${rest.toFixed(0)} Aktivzonenminuten ohne passende Einheit grob ergänzt (${(100 * z / roh).toFixed(0)} % der Rohlast)`);
@@ -314,11 +319,16 @@ const Scores = (() => {
   }
 
   // ---------- Alle Tage ----------
+  function einheitPuls(e, puls) { // Minutenpuls einer Einheit, auch über Mitternacht; null ohne Beginn
+    if (!e.start || !e.dauer_min) return null; const m = +e.start.slice(0, 2) * 60 + +e.start.slice(3), l = [];
+    for (let i = m; i < m + Math.max(1, Math.round(e.dauer_min)); i++) l.push(puls[i < 1440 ? e.datum : plusTage(e.datum, 1)]?.hf[i % 1440] || 0);
+    return l;
+  }
   const plusTage = (d, n) => { const t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); };
   /* tage: {datum: Felder}, einheiten: Liste mit datum, puls: {datum: {hf:[1440], bewegung:[1440]|null}}.
      Jeder Tag sieht nur sich und frühere Tage; einzige Ausnahme ist die HFmax, wie in Python. */
   function alleTage({ tage, einheiten = [], puls = {}, profil }) {
-    const jeTag = {}; for (const e of einheiten) (jeTag[e.datum] ??= []).push(e);
+    const jeTag = {}; for (const e of einheiten) (jeTag[e.datum] ??= []).push({ ...e, minutenpuls: einheitPuls(e, puls) });
     const spitzen = einheiten.map(e => zahlS(e.hf_max)).filter(Boolean);
     const ruhe = {}; for (const d in tage) { const p = zahlS(tage[d].ruhepuls); if (p) ruhe[d] = p; }
     const ruheTage = Object.keys(ruhe), out = {};
@@ -341,10 +351,12 @@ const Scores = (() => {
         if (zahlS(azm) === null && zahlS(z.schritte) && zahlS(z.training_min) === 0) { azm = 0; ah.push('Aktivzonenminuten leer, bei Schritten ohne Training als 0 gewertet'); }
         const ein = { ruhepuls: r, hfmax, einheiten: jeTag[d] || [], azm, training_min: z.training_min, geschlecht: profil.geschlecht };
         const m = puls[d], n = m ? m.hf.filter(Boolean).length : 0;
-        // SETZUNG der App: Minutenpuls nur bei mind. 80 % des Tages, sonst zuerst die Einheiten.
+        // SETZUNG der App: Minutenpuls bei mind. 80 % des Tages. Sonst (auch am laufenden Tag) zählt der höhere der beiden
+        // Werte, denn beide sind Untergrenzen: Einheiten ohne Alltag, gemessene Minuten ohne die Lücken.
         const minuten = () => strainTag({ ...ein, minutenpuls: m.hf, bewegung: m.bewegung });
         strain = n >= .8 * 1440 ? minuten() : strainTag(ein);
-        if (strain.wert === null && n) strain = minuten();
+        if (n && n < .8 * 1440) { const s = minuten(); if (strain.wert === null || (m.bewegung && s.rohlast > strain.rohlast)) strain = s; }
+        else if (strain.wert === null && n) strain = minuten();
         strain.hinweise.push(...ah, ...(rh ? [rh] : []), ...hh);
         Object.assign(strain, { ruhepuls: r, hfmax });
       }
@@ -403,7 +415,7 @@ const Scores = (() => {
     const s = summe(da), andere = [...da.map(v => s - v), s / 2, s], gleich = Object.keys(jahre).filter(k => jahre[k] !== null && jahreKurz[k] !== null);
     return { alter: echt + s, echt, von: echt + Math.min(...andere), bis: echt + Math.max(...andere), jahre, jahreKurz, werte, werteKurz, tempo: gleich.length >= 4 ? klemm(1 + summe(gleich.map(k => jahreKurz[k] - jahre[k])) / .5, -1, 3) : null };
   }
-  return { STRESS, ALTER, stressTage, biologischesAlter, SCHLAF, RECOVERY, sleepScore, recovery, strainTag, lastEinheit, stauche, reserve, bestimmeHfmax, alleTage, alterAm, empfehlung, basis, plusTage, minuten, zahl, mittel, sd, median, rund1 };
+  return { STRESS, ALTER, stressTage, biologischesAlter, SCHLAF, RECOVERY, sleepScore, recovery, strainTag, lastEinheit, einheitPuls, stauche, reserve, bestimmeHfmax, alleTage, alterAm, empfehlung, basis, plusTage, minuten, zahl, mittel, sd, median, rund1 };
 })();
 if (typeof module !== 'undefined') module.exports = Scores;
 
@@ -990,7 +1002,8 @@ function aufteilung(k, bis, n) {
   const s = l.reduce((t, x) => t + x[2], 0); if (s < 7) return '';
   return `<div class="card"><div class="cap">${m.n}, Aufteilung (Tage)</div><div class="split">${l.map(x => x[2] ? `<i style="flex:${x[2]};background:${x[1]}"></i>` : '').join('')}</div>${l.map(x => `<div class="brk"><i style="background:${x[1]}"></i><b class="num" style="margin:0;min-width:42px">${x[2]}×</b>${x[0]}<span class="mut num" style="margin-left:auto">${de(x[2] / s * 100)} %</span></div>`).join('')}</div>`;
 }
-const einheitZeile = e => { const s = E[e.datum].strain, l = Scores.lastEinheit(e, s.ruhepuls, s.hfmax, store.profil.geschlecht), dauer = e.dauer_min ? hm(e.dauer_min) + ' Std.' : '';
+const einheitLast = e => { const s = E[e.datum].strain; return Scores.lastEinheit({ ...e, minutenpuls: Scores.einheitPuls(e, D.puls) }, s.ruhepuls, s.hfmax, store.profil.geschlecht); };
+const einheitZeile = e => { const l = einheitLast(e), dauer = e.dauer_min ? hm(e.dauer_min) + ' Std.' : '';
   return `<div class="act"><span class="tag">${icon(SPORTICON[e.sport] || 'timer', 19, '#fff', 1.9)}${l ? de(l.wert, 1) : '–'}</span><span><b style="font-weight:600">${esc(e.sport)}</b><br><span class="mut s">${[e.start && e.start + ' Uhr', dauer, e.distanz_km ? de(e.distanz_km, 1) + ' km' : ''].filter(Boolean).join(' · ')}</span></span><span class="t">${e.hf_avg ? 'Ø ' + de(e.hf_avg) : ''}<br>${e.hf_max ? 'max. ' + de(e.hf_max) : ''}</span>${e.quelle === 'manuell' ? `<button data-weg="${e.nr}" aria-label="Eintrag löschen" style="padding:12px 12px 12px 0">${icon('close', 17)}</button>` : ''}</div>`; };
 const tagEinheiten = d => D.einheiten.filter(e => e.datum === d);
 
@@ -1084,7 +1097,7 @@ const ANSICHT = {
       if (summe) zonen = `<div class="card"><div class="cap">${p ? 'Herzfrequenzzonen' : 'Trainings nach Intensität'}</div>${[4, 3, 2, 1, ...(p ? [] : [0])].map(i => `<div class="st"><div class="row"><span>${ZN[i]}</span><span class="mut s">${de(r.ruhepuls + [0, .3, .4, .6, .85][i] * (r.hfmax - r.ruhepuls))} S/min aufwärts</span><span class="num">${hm(z[i])}</span></div><div class="bahn"><i style="width:${mx ? z[i] / mx * 100 : 0}%;background:${ZF[i]}"></i></div></div>`).join('')}<p class="mut s" style="margin-top:10px">Prozent deiner Herzfrequenzreserve, Maximalpuls ${de(r.hfmax)}. ${p ? '' : 'Jedes Training zählt ganz zu der Zone seines Durchschnittspulses, weil der genaue Pulsverlauf fehlt.'}</p></div>`; }
     let kurve = ''; if (p) { const pk = []; for (let i = 0; i < 1440; i += 10) { const s = p.hf.slice(i, i + 10).filter(Boolean); pk.push({ d, v: s.length ? Math.round(mittel(s)) : null, t: hm(i), lang: hm(i) + ' Uhr' }); } kurve = `<div class="card"><div class="cap">Puls über den Tag</div>${graf({ name: 'Puls', e: 'S/min', punkte: pk, c: 'var(--strain)' })}</div>`; }
     const art = { minutenpuls: 'aus deinem Pulsverlauf', einheiten: 'geschätzt aus Trainings', 'einheiten+azm': 'geschätzt aus Trainings', azm: 'grob geschätzt', keine: 'keine Daten' }[r.genauigkeit];
-    return kopf() + held('strain', d, 'Belastung', art) + `<div class="card"><div class="cap">Trainings</div>${ein.length ? ein.map(einheitZeile).join('') : `<p class="mut">Kein Training aufgezeichnet.</p>`}<button class="btn" data-seite="training" style="margin:12px 0 0">${icon('plus', 18)}Training eintragen</button></div>` + hinweise(r) + zonen + kurve + zeile('steps', d) + zeile('training', d)
+    return kopf() + held('strain', d, 'Belastung', art) + `<div class="card"><div class="cap">Trainings</div>${ein.length ? ein.map(einheitZeile).join('') + (r.hfmax && ein.some(e => (einheitLast(e)?.wert ?? 1) < .05) ? `<p class="mut s">0,0 heißt: Dein Puls blieb fast immer unter ${de(r.ruhepuls + .3 * (r.hfmax - r.ruhepuls))} S/min. So leichte Bewegung zählt hier nicht als Belastung.</p>` : '') : `<p class="mut">Kein Training aufgezeichnet.</p>`}<button class="btn" data-seite="training" style="margin:12px 0 0">${icon('plus', 18)}Training eintragen</button></div>` + hinweise(r) + zonen + kurve + zeile('steps', d) + zeile('training', d)
       + `<h2>Belastung über Zeit</h2><div class="card"><div class="cap">Letzte 7 Tage zusammen</div><div class="row"><span class="val">${de(w7)}</span><span class="badge">${w28 ? de(w7 / w28 * 100) + ' % deiner üblichen Woche' : ''}</span></div><p class="mut s" style="margin-top:8px">Summe der Rohlast. Üblich ist die durchschnittliche Woche der letzten 28 Tage: ${de(w28)}. Das ist kein Verletzungsrisiko.</p></div>` + verlauf('strain') + verlauf('strain', 30, 'Belastung, 30 Tage') + monate('strain');
   },
   stress() {
