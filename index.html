@@ -69,6 +69,8 @@ table{width:100%;border-collapse:collapse;font-size:14px}th{font-weight:500;colo
 .faktor{padding:12px 0;border-bottom:1px solid var(--line)}.faktor:last-of-type{border:0}.faktor .num{font-size:22px}.waage{position:relative;height:6px;border-radius:3px;background:#ffffff14;margin-top:9px}.waage::after{content:'';position:absolute;left:50%;top:-3px;height:12px;width:1px;background:#ffffff80}.waage i{position:absolute;top:0;height:100%;border-radius:3px}
 @media(min-width:700px){#app{height:min(100%,920px);top:50%;transform:translateY(-50%);border-radius:28px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+.jephase{margin:14px 0 8px}.jephase>*{display:grid;grid-template-columns:1fr 58px 58px;align-items:center;width:100%;padding:9px 8px;border-top:1px solid var(--line)}.jephase>.kopfz{border:0;padding-bottom:7px;font-size:13px;color:var(--mut)}.jephase>*>:not(:first-child){text-align:right}.jephase b{font-size:18px}.jephase i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:10px}.jephase .on{background:#ffffff1c;border-radius:8px}
+.nacht .graf{margin-left:0;margin-right:0}
 </style></head><body>
 <main id="app"><div id="view"></div><div id="fade"></div><nav id="nav" aria-label="Bereiche"></nav><input type="file" id="datei" multiple tabindex="-1" aria-label="Datei importieren"></main>
 <script>
@@ -540,7 +542,7 @@ const Import = (() => {
   const SPORT = { 'Outdoor Walk': 'Gehen', Walk: 'Gehen', 'Treadmill Walk': 'Gehen', 'Outdoor Run': 'Laufen', Run: 'Laufen', Treadmill: 'Laufen', 'Volleyball, beach': 'Beachvolleyball', 'Swim - Pool': 'Schwimmen', Swim: 'Schwimmen', Bike: 'Radfahren', 'Outdoor Bike': 'Radfahren', Soccer: 'Fußball', 'Circuit Training': 'Zirkeltraining', 'Strength training': 'Krafttraining', Weights: 'Krafttraining', Hike: 'Wandern', Activity: 'Sonstige Aktivität', 'Structured Workout': 'Training', Workout: 'Training', Trampoline: 'Trampolin', Sport: 'Sonstiger Sport' };
   const erste = (o, ...k) => { for (const x of k) { const z = zahl(o[x]); if (z !== null) return z; } return null; };
   async function takeout(dateien, melde) {
-    const e = leer('takeout', 'Google Takeout', 'Fitbit Air'), min = new Minuten(), summe = {}, jeQuelle = {}, tagW = {}, schlaf = {}, score = {}, phasen = {}, ex = [], fehler = [];
+    const e = leer('takeout', 'Google Takeout', 'Fitbit Air'), min = new Minuten(), summe = {}, jeQuelle = {}, tagW = {}, schlaf = {}, score = {}, phasen = {}, ex = [], fehler = [], hrv = [];
     const plus = (d, feld, w) => { if (w !== null) { const x = summe[d] ??= {}; x[feld] = (x[feld] || 0) + w; } };
     // Schritte und Strecke stehen je Gerät und App in der Datei (Uhr, Handy, Schrittzähler-Apps) und zählen dieselben Wege mehrfach
     const jeGeraet = (o, feld, w) => { const d = zeit(o.timestamp); if (!d || !w) return; const x = (jeQuelle[datumVon(d)] ??= {})[o['data source'] || ''] ??= { min: [] }; x[feld] = (x[feld] || 0) + w; if (feld === 'schritte') x.min.push(+d); };
@@ -557,6 +559,7 @@ const Import = (() => {
       else if (/^distance_\d/.test(n)) lese = o => jeGeraet(o, 'distanz_km', zahl(o.distance) / 1000);
       else if (/^active_zone_minutes_\d/.test(n)) lese = o => { const d = zeit(o.timestamp); if (d) plus(datumVon(d), 'azm', zahl(o['total minutes'])); };
       else if (/^heart_rate_\d/.test(n)) lese = o => { const d = zeit(o.timestamp); if (d) min.puls(d, zahl(o['beats per minute'])); };
+      else if (/^heart_rate_variability_\d/.test(n)) lese = o => hrv.push([zeit(o.timestamp), zahl(o['root mean square of successive differences milliseconds'])]);
       if (!lese) continue;
       melde?.(`${i} von ${dateien.length}: ${n}`);
       try { e.gelesen += await csv(await f.strom(), lese); erkannt++; } catch (x) { fehler.push(n + ': ' + x.message); }
@@ -568,6 +571,7 @@ const Import = (() => {
     }
     for (const d in summe) for (const k in summe[d]) setze(e, d, k, rund(summe[d][k]));
     for (const d in tagW) for (const k in tagW[d]) setze(e, d, k, rund(tagW[d][k].reduce((a, b) => a + b) / tagW[d][k].length));
+    hrvNacht(e, hrv);
     // Hauptschlaf = längster Schlaf je Aufwachtag, mindestens 3 Stunden
     const nacht = {};
     for (const [id, s] of Object.entries(schlaf)) if (s.a && s.b && s.min >= 180) { const d = datumVon(s.b); if (!nacht[d] || s.min > nacht[d].min) nacht[d] = { ...s, id }; }
@@ -598,11 +602,17 @@ const Import = (() => {
     const nacht = {}; for (const p of roh.schlaf || []) { const s = p.sleep, a = Z(s?.interval?.startTime), b = Z(s?.interval?.endTime); if (!a || !b) continue;
       const ph = (s.stages || []).map(x => [+Z(x.startTime), (Z(x.endTime) - Z(x.startTime)) / 6e4, { DEEP: 'T', REM: 'R', LIGHT: 'L', ASLEEP: 'L', AWAKE: 'W', RESTLESS: 'W' }[x.type] || 'L']), m = zahl(s.summary?.minutesAsleep) ?? ph.reduce((t, x) => t + (x[2] === 'W' ? 0 : x[1]), 0), d = datumVon(b); if (m >= 180 && (!nacht[d] || m > nacht[d].m)) nacht[d] = { a, b, m, ph }; }
     for (const [d, s] of Object.entries(nacht)) nachtFelder(e, d, s.a, s.b, s.m, s.ph, null);
+    hrvNacht(e, (roh.hrvNacht || []).map(p => { const x = p.heartRateVariability || {}; return [Z(x.sampleTime?.physicalTime), zahl(x[Object.keys(x).find(k => /^(rootMeanSquare|rmssd)/i.test(k))])]; }), roh.hrvAb);
     const training = {}; for (const p of roh.training || []) { const x = p.exercise, a = Z(x?.interval?.startTime), b = Z(x?.interval?.endTime); if (!a || !b || b <= a) continue;
       const g = min.schnitt(a, b), m = x.metricsSummary || {}, sport = API_SPORT[x.exerciseType] || x.displayName || 'Training', dauer = (b - a) / 6e4, d = datumVon(a), mm = zahl(m.distanceMillimeters);
       e.einheiten.push({ datum: d, start: uhrVon(a), sport, dauer_min: rund(dauer, 1), hf_avg: g?.avg ?? zahl(m.averageHeartRateBeatsPerMinute), hf_max: g?.max ?? null, distanz_km: mm ? rund(mm / 1e6) : null, kcal: rund(zahl(m.caloriesKcal), 0) }); if (sport !== 'Gehen') training[d] = (training[d] || 0) + dauer; }
     for (const d in e.tage) if (e.tage[d].schritte && (training[d] || min.t[d]?.n.some(Boolean))) setze(e, d, 'training_min', rund(training[d] || 0));
-    e.gelesen = Object.values(roh).reduce((s, l) => s + l.length, 0); e.puls = min.fertig(e.einheiten); return e;
+    e.gelesen = Object.values(roh).reduce((s, l) => s + (Array.isArray(l) ? l.length : 0), 0); e.puls = min.fertig(e.einheiten); return e;
+  }
+  // HRV im Verlauf der Nacht (RMSSD, ein Wert je 5 Minuten). Gespeichert als „Minute:Wert“, gezählt ab 0 Uhr des Aufwachtags; ab 18 Uhr zählt ein Wert zur nächsten Nacht.
+  function hrvNacht(e, liste, abTag = '') {
+    const n = {}; for (const [t, w] of liste) { if (!t || !(w > 0 && w < 400)) continue; const m = t.getHours() * 60 + t.getMinutes(), abend = m >= 1080, d = datumVon(abend ? new Date(t.getFullYear(), t.getMonth(), t.getDate() + 1, 12) : t); if (d >= abTag) (n[d] ??= {})[abend ? m - 1440 : m] = rund(w, 1); }
+    for (const d in n) setze(e, d, 'hrv_nacht', Object.keys(n[d]).map(Number).sort((a, b) => a - b).map(m => m + ':' + n[d][m]).join(' '));
   }
   function nachtFelder(e, d, a, b, min, ph, score) {
     setze(e, d, 'schlaf_h', rund(min / 60)); setze(e, d, 'bettzeit', uhrVon(a)); setze(e, d, 'aufwachen', uhrVon(b)); setze(e, d, 'schlafscore', score ?? null);
@@ -743,10 +753,11 @@ class Store {
     for (const d in monate) { const m = doc('einheiten', d)[d] ??= {}; m[q.id] = q.id === 'manuell' ? [...(m[q.id] || []), ...monate[d]] : monate[d]; }
     for (const d in e.puls) { const p = e.puls[d]; (doc('puls', d)[d] ??= {})[q.id] = { hf: p.hf.map(x => Math.min(255, x).toString(16).padStart(2, '0')).join(''), b: p.bewegung ? p.bewegung.map(x => x ? 1 : 0).join('').replace(/.{4}/g, s => parseInt(s, 2).toString(16)) : null }; }
     const ds = Object.keys({ ...e.tage, ...monate, ...e.puls }).sort();
-    if (ds.length) { const alt = (this.docs.quellen ??= {})[q.id]; this.docs.quellen[q.id] = { name: q.name, geraet: q.geraet, zuletzt: new Date().toISOString(), von: alt && alt.von < ds[0] ? alt.von : ds[0], bis: alt && alt.bis > ds.at(-1) ? alt.bis : ds.at(-1) }; geaendert.add('quellen'); }
+    if (ds.length) { const alt = (this.docs.quellen ??= {})[q.id]; this.docs.quellen[q.id] = { ...alt, name: q.name, geraet: q.geraet, zuletzt: new Date().toISOString(), von: alt && alt.von < ds[0] ? alt.von : ds[0], bis: alt && alt.bis > ds.at(-1) ? alt.bis : ds.at(-1) }; geaendert.add('quellen'); }
     geaendert.forEach(k => this.schreibe(k)); this.sende();
     return { neu, aktualisiert, einheiten: e.einheiten.length, puls: Object.keys(e.puls).length };
   }
+  ergaenzeQuelle(q, o) { Object.assign(this.docs.quellen[q], o); this.schreibe('quellen'); return this.sende(); }
   loescheEinheit(d, i) { const k = 'einheiten-' + d.slice(0, 7); this.docs[k]?.[d]?.manuell?.splice(i, 1); this.schreibe(k); return this.sende(); }
   loescheManuell(d) { const k = 'tage-' + d.slice(0, 7), t = this.docs[k]?.[d]; if (t) { delete t.manuell; if (!Object.keys(t).length) delete this.docs[k][d]; } this.schreibe(k); return this.sende(); }
   leeren() { for (const k of Object.keys(this.docs)) { delete this.docs[k]; this.schreibe(k); } return this.sende(); }
@@ -965,10 +976,12 @@ const Google = (() => {
       do { const d = await frage('heart-rate/dataPoints:rollUp', null, { range: { startTime: mitternacht(a), endTime: mitternacht(b) }, windowSize: '60s', pageSize: 10000, dataSourceFamily: UHR, ...(seite ? { pageToken: seite } : {}) }); out.push(...(d.rollupDataPoints || [])); seite = d.nextPageToken; } while (seite); a = b; }
     return out;
   }
-  async function holen(von, bisTag, sag) { // liefert dasselbe Format wie ein Dateiimport
+  async function holen(von, bisTag, sag, hrvAb = von) { // liefert dasselbe Format wie ein Dateiimport; hrvAb = erste Nacht für den HRV-Verlauf
     const bis = Scores.plusTage(bisTag, 1), roh = {}, T = 'interval.civil_start_time';
     for (const [k, name, art, feld, uhr] of [['schlaf', 'Schlaf', 'sleep', 'interval.civil_end_time'], ['ruhepuls', 'Ruhepuls', 'daily-resting-heart-rate', 'date'], ['hrv', 'HRV', 'daily-heart-rate-variability', 'date'], ['spo2', 'Blutsauerstoff', 'daily-oxygen-saturation', 'date'], ['atem', 'Atmung', 'daily-respiratory-rate', 'date'], ['temp', 'Hauttemperatur', 'daily-sleep-temperature-derivations', 'date'], ['vo2', 'VO₂max', 'daily-vo2-max', 'date'], ['training', 'Trainings', 'exercise', T], ['schritte', 'Schritte', 'steps', T, 1], ['strecke', 'Strecke', 'distance', T, 1], ['azm', 'Aktivzeit', 'active-zone-minutes', T, 1]]) { sag?.(name + ' wird geholt …'); roh[k] = await punkte(art, feld, von, bis, uhr); }
-    roh.puls = await pulsMinuten(von, bis, sag); return Import.google(roh);
+    // Der HRV-Verlauf ist eine Zugabe: Klappt er nicht, kommt der Rest trotzdem an. Der Abend davor gehört zur ersten Nacht.
+    sag?.('HRV der Nächte wird geholt …'); roh.hrvAb = hrvAb; try { roh.hrvNacht = await punkte('heart-rate-variability', 'sample_time.civil_time', Scores.plusTage(hrvAb, -1), bis); } catch (x) { if (!schluessel()) throw x; roh.hrvNacht = null; }
+    roh.puls = await pulsMinuten(von, bis, sag); return { ...Import.google(roh), hrvDa: !!roh.hrvNacht };
   }
   return { moeglich, eingerichtet, verbunden, schluessel, anmelden, rueckkehr, trennen, holen, autoTag, erreichbar };
 })();
@@ -1113,9 +1126,10 @@ function googleKarte(gh) {
 async function googleHolen(still) { // ohne gültige Anmeldung erst zu Google, danach geht es von selbst weiter
   if (arbeit) return; if (!Google.schluessel()) return Google.anmelden(still);
   const sag = t => { arbeit = t; document.querySelectorAll('[data-google=holen]').forEach(b => { b.textContent = t; }); }; sag('Verbinde mit Google …');
-  try { const q = store.docs.quellen || {}, bis = [q.google?.bis, q.takeout?.bis, q.vault?.bis].filter(Boolean).sort().at(-1), von = [plusTage(bis || heute(), bis ? -3 : -90), heute()].sort()[0], e = await Google.holen(von, heute(), sag);
+  try { const q = store.docs.quellen || {}, bis = [q.google?.bis, q.takeout?.bis, q.vault?.bis].filter(Boolean).sort().at(-1), von = [plusTage(bis || heute(), bis ? -3 : -90), heute()].sort()[0], nachholen = !q.google?.hrvNacht, naechte = Object.keys(D.tage).filter(d => D.tage[d].schlaf_h && d >= plusTage(heute(), -400)).sort(),
+      e = await Google.holen(von, heute(), sag, nachholen && naechte[0] < von ? naechte[0] : von); // beim ersten Mal den HRV-Verlauf aller bisherigen Nächte
     arbeit = ''; if (!Object.keys(e.tage).length && !Object.keys(e.puls).length) { zeige(); return toast('Google hat für diese Tage noch keine Daten.'); }
-    const r = store.uebernimm(e); rechne(); if (letzter) datum = letzter; gehe('home'); toast(`Von Google geholt: ${Object.keys(e.tage).length} Tage, ${r.einheiten} Trainings`);
+    const r = store.uebernimm(e); if (e.hrvDa && nachholen) store.ergaenzeQuelle('google', { hrvNacht: true }); rechne(); if (letzter) datum = letzter; gehe('home'); toast(`Von Google geholt: ${Object.values(e.tage).filter(t => Object.keys(t).some(k => k !== 'hrv_nacht')).length} Tage, ${r.einheiten} Trainings`);
   } catch (x) { arbeit = ''; if (/nicht erreichbar/.test(x.message)) Google.autoTag(null); zeige(); toast(x.message); }
 }
 // Einmal am Tag von selbst: beim ersten Öffnen ab 6 Uhr, auch wenn die App nur aus dem Hintergrund zurückkommt. Wer da gerade etwas eintippt, wird nicht gestört.
@@ -1127,6 +1141,42 @@ async function googleAutomatisch() {
   Google.autoTag(heute()); googleHolen(true);
 }
 const importKnopf = () => `<label class="btn haupt" for="datei" tabindex="0">${icon('share', 19)}${arbeit ? esc(arbeit) : 'Datei importieren'}</label>`;
+
+// ---------- Schlafpuls und HRV im Verlauf der Nacht, auf derselben Zeitachse wie die Schlafarchitektur darüber ----------
+const PHASEN = { T: ['Tiefschlaf', 'var(--deep)'], R: ['REM', 'var(--rem)'], L: ['Leichtschlaf', 'var(--light)'], W: ['Wach', 'var(--awake)'] }, nacht = { m: 'puls', ph: '' };
+function nachtDaten(d) { // Minuten zählen ab 0 Uhr des Aufwachtags, der Abend davor ist negativ
+  const t = D.tage[d] || {}, auf = Scores.minuten(t.aufwachen); let bett = Scores.minuten(t.bettzeit); if (bett === null || auf === null) return null; if (bett > auf) bett -= 1440;
+  const phasen = (t.phasen || '').split(' ').filter(Boolean).map(p => { const [a, l] = p.slice(1).split(':').map(Number); return { p: p[0], a: bett + a, b: bett + a + l }; }), phase = m => phasen.find(p => m >= p.a && m < p.b)?.p || '';
+  const gestern = D.puls[plusTage(d, -1)]?.hf, heut = D.puls[d]?.hf, puls = []; for (let m = bett; m < auf; m++) { const v = m < 0 ? gestern?.[1440 + m] : heut?.[m]; if (v) puls.push({ m, v, ph: phase(m + .5) }); }
+  const hrv = (t.hrv_nacht || '').split(' ').filter(Boolean).map(x => { const [m, v] = x.split(':').map(Number); return { m, v, ph: phase(m + 2.5) }; }).filter(x => x.m >= bett - 5 && x.m < auf);
+  return { bett, auf, phasen, puls, hrv };
+}
+const nachtNeu = () => { $('.nacht').outerHTML = nachtKarte(datum); $('.nacht').style.animation = 'none'; }; // nur diese Karte tauschen, ohne Einblenden
+function nachtKarte(d) {
+  const N = nachtDaten(d); if (!N) return ''; const hrv = nacht.m === 'hrv', p = N[nacht.m], uhr = m => hm((m + 1440) % 1440), je = (l, ph, min) => { const v = l.filter(x => x.ph === ph).map(x => x.v); return v.length >= min ? mittel(v) : null; };
+  if (!N.puls.length && !N.hrv.length && !D.tage[d].hrv) return '';
+  let bild; if (p.length < 5) bild = `<p class="mut s" style="margin:14px 0 6px">${hrv ? 'Für diese Nacht gibt es keinen HRV-Verlauf.' + (Google.verbunden() && !store.docs.quellen?.google?.hrvNacht ? ' Beim nächsten Abruf von Google Health versucht die App, ihn nachzuholen.' : '') : 'Für diese Nacht gibt es keinen genauen Puls.'}</p>`;
+  else {
+    const W = 352, h = 236, L = 44, R = 346, O = 26, B = 172, w = p.map(x => x.v), lo0 = Math.min(...w), hi0 = Math.max(...w), pad = Math.max(3, (hi0 - lo0) * .12), lo = lo0 - pad, hi = hi0 + pad, X = lin(N.bett, N.auf, L, R), y = lin(lo, hi, B, O), mitte = m => Math.max(L, Math.min(R, X(m + (hrv ? 2.5 : .5))));
+    // Puls: Linie als gleitender Durchschnitt über 15 Minuten, einzelne Minuten blass. HRV: jeder Messwert ist ein Punkt der Linie.
+    const kurve = hrv ? p : p.map(x => ({ m: x.m, v: mittel(p.filter(q => Math.abs(q.m - x.m) <= 7).map(q => q.v)) })), luecke = hrv ? 12 : 8, teile = []; kurve.forEach((x, i) => { if (!i || x.m - kurve[i - 1].m > luecke) teile.push([]); teile.at(-1).push([mitte(x.m), y(x.v)]); });
+    let s = N.phasen.filter(q => q.p === nacht.ph).map(q => `<rect x="${X(q.a)}" y="${O - 8}" width="${Math.max(1, X(q.b) - X(q.a))}" height="${B - O + 8}" fill="${PHASEN[q.p][1]}" fill-opacity=".2"/>`).join('');
+    s += [0, 1, 2].map(i => { const v = lo + (hi - lo) * (i + .25) / 2.5; return `<path d="M${L} ${y(v)}H${R}" stroke="#ffffff1f" stroke-dasharray="1 5"/><text class="ax" x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${de(v)}</text>`; }).join('');
+    const stunden = []; for (let m = Math.ceil(N.bett / 60) * 60; m < N.auf; m += 60) stunden.push(m); s += stunden.map(m => `<path d="M${X(m)} ${O}V${B}" stroke="#ffffff10"/>`).join('');
+    const hell = x => nacht.ph && x.ph !== nacht.ph ? .15 : 1;
+    if (!hrv) s += p.map(x => `<circle cx="${mitte(x.m).toFixed(1)}" cy="${y(x.v).toFixed(1)}" r="1.5" fill="${GRUEN}" fill-opacity="${.38 * hell(x)}"/>`).join('');
+    s += teile.map(q => `<path d="${linie(q)}" fill="none" stroke="${GRUEN}" stroke-opacity="${hrv ? .7 : .95}" stroke-width="${hrv ? 1.6 : 2}" stroke-linejoin="round" stroke-linecap="round"/>`).join('');
+    if (hrv) s += p.map(x => `<circle cx="${mitte(x.m).toFixed(1)}" cy="${y(x.v).toFixed(1)}" r="2.4" fill="#1d262b" stroke="${GRUEN}" stroke-width="1.5" opacity="${Math.max(.3, hell(x))}"/>`).join('');
+    const marke = (v, dy) => { const x = p.find(q => q.v === v); return svgText(Math.max(L + 12, Math.min(R - 12, mitte(x.m))), y(v) + dy, de(v), 13, GRUEN, true); }; s += marke(hi0, -8) + marke(lo0, 17);
+    s += N.phasen.map(q => `<rect x="${X(q.a)}" y="${B + 12}" width="${Math.max(1, X(q.b) - X(q.a))}" height="10" fill="${PHASEN[q.p][1]}" fill-opacity="${nacht.ph && q.p !== nacht.ph ? .2 : 1}"/>`).join('');
+    const alle = Math.ceil(stunden.length / 6); s += `<text class="ax" x="${L}" y="${h - 8}">${esc(D.tage[d].bettzeit)}</text><text class="ax" x="${R}" y="${h - 8}" text-anchor="end">${esc(D.tage[d].aufwachen)}</text>` + stunden.filter((m, i) => i % alle === 0 && X(m) > L + 48 && X(m) < R - 48).map(m => svgText(X(m), h - 8, String((m / 60 + 24) % 24), 12, '#ffffff66')).join('');
+    bild = grafHuelle({ punkte: p.map(x => ({ ...x, lang: uhr(x.m) + ' Uhr' + (x.ph ? ', ' + PHASEN[x.ph][0] : '') })), x: i => mitte(p[i].m), y, fmt: v => de(v), O, B, name: hrv ? 'HRV' : 'Puls', e: hrv ? 'ms' : 'S/min' }, h, s, p.at(-1).v);
+  }
+  const wert = p.length < 5 ? null : mittel(p.map(x => x.v)), zellen = N.phasen.length ? Object.keys(PHASEN).map(k => [k, je(N.puls, k, 5), je(N.hrv, k, 2)]).filter(z => z[1] !== null || z[2] !== null) : [];
+  return `<div class="card nacht"><div class="row sp"><div><div class="cap">${hrv ? 'HRV in der Nacht' : 'Schlafpuls'}</div><div class="val" style="margin-top:4px">${wert === null ? '–' : de(wert, 1)} <small class="mut" style="font-size:16px">${hrv ? 'ms' : 'S/min'} im Schnitt</small></div></div><div class="seg" role="group" aria-label="Messwert">${[['puls', 'Puls'], ['hrv', 'HRV']].map(([k, n]) => `<button data-nacht="${k}" class="${nacht.m === k ? 'on' : ''}" aria-pressed="${nacht.m === k}">${n}</button>`).join('')}</div></div>${bild}`
+    + (p.length < 5 ? '' : `<p class="mut s">${hrv ? 'Ein Punkt je 5 Minuten.' : 'Linie: Schnitt über 15 Minuten. Blasse Punkte: einzelne Minuten.'}${N.phasen.length ? ' Der Farbstreifen zeigt die Schlafphasen.' : ''}</p>`)
+    + (zellen.length ? `<div class="jephase"><div class="kopfz"><span class="cap">Schnitt je Phase</span><span>Puls</span><span>HRV</span></div>${zellen.map(([k, a, b]) => `<button data-phase="${k}" class="${nacht.ph === k ? 'on' : ''}" aria-pressed="${nacht.ph === k}"><span><i style="background:${PHASEN[k][1]}"></i>${PHASEN[k][0]}</span><b class="num">${a === null ? '–' : de(a)}</b><b class="num">${b === null ? '–' : de(b)}</b></button>`).join('')}</div><p class="mut s">Puls in S/min, HRV in ms. Tippe auf eine Phase, um sie im Diagramm hervorzuheben.</p>` : '') + `</div>`;
+}
 
 // ---------- Bereiche ----------
 const ANSICHT = {
@@ -1146,6 +1196,7 @@ const ANSICHT = {
     const alt = Array.from({ length: 7 }, (_, i) => D.tage[plusTage(d, i - 7)]?.schlaf_h).filter(Boolean), schuld = u && alt.length >= 4 ? mittel(alt.map(s => Math.max(0, u - s))) : null;
     const wach = fenster !== null && fenster > min ? fenster - min : null, ph = t.tiefschlaf_min !== undefined && t.rem_min !== undefined ? [['Tiefschlaf', t.tiefschlaf_min, 'var(--deep)'], ['REM', t.rem_min, 'var(--rem)'], ['Leichtschlaf', Math.max(0, min - t.tiefschlaf_min - t.rem_min), 'var(--light)'], ...(wach === null ? [] : [['Wach', wach, 'var(--awake)']])] : [], ges = ph.reduce((a, p) => a + p[1], 0);
     let archi = ''; if (t.phasen && fenster) { const y = { W: 12, R: 44, L: 76, T: 108 }, c = { W: 'var(--awake)', R: 'var(--rem)', L: 'var(--light)', T: 'var(--deep)' }, x = lin(0, fenster, 44, 346); archi = `<div class="card"><div class="cap">Schlafarchitektur</div><svg viewBox="0 0 352 160" width="100%" role="img" aria-label="Phasen über die Nacht">${Object.entries({ W: 'Wach', R: 'REM', L: 'Leicht', T: 'Tief' }).map(([k, n]) => `<text class="ax" x="0" y="${y[k] + 15}">${n}</text><path d="M44 ${y[k] + 11}H346" stroke="#ffffff14"/>`).join('')}${t.phasen.split(' ').map(p => { const [a, l] = p.slice(1).split(':').map(Number); return `<rect x="${x(a)}" y="${y[p[0]]}" width="${Math.max(1.2, x(a + l) - x(a))}" height="22" rx="2" fill="${c[p[0]]}"/>`; }).join('')}<text class="ax" x="44" y="154">${esc(t.bettzeit)}</text><text class="ax" x="346" y="154" text-anchor="end">${esc(t.aufwachen)}</text></svg></div>`; }
+    archi += nachtKarte(d);
     return kopf() + held('sleep', d, 'Sleep Score', `${std(t.schlaf_h)} Std. Schlaf`) + `<div class="fac">${f('clock', 'Dauer', w.dauer, u ? `Ziel ${u}–${o} Std.` : '')}${f('moon', 'Schlafschuld', w.schlafschuld, schuld === null ? '' : `Ø ${hm(schuld * 60)} zu wenig`)}${f('consist', 'Regelmäßigkeit', w.regelmaessigkeit, 'letzte 7 Nächte')}${f('efficiency', 'Effizienz', w.effizienz, effizienz(d) === null ? '' : de(effizienz(d)) + ' % geschlafen')}${f('gauge', 'Phasen', w.phasen, 'Tief und REM')}<div class="leg"><span>Punkte von 0 bis 100. Dauer zählt am meisten, Phasen am wenigsten, weil Uhren sie ungenau messen.</span></div></div>` + hinweise(r)
       + (ph.length ? `<div class="card"><div class="row sp"><span class="cap">Schlafphasen</span><span class="mut s">${esc(t.bettzeit || '')}${t.aufwachen ? ' bis ' + esc(t.aufwachen) + ' Uhr' : ''}</span></div>${ph.map(p => `<div class="st"><div class="row"><span>${p[0]}</span><span class="mut s">${de(p[1] / ges * 100)} %</span><span class="num">${hm(p[1])}</span></div><div class="bahn"><i style="width:${p[1] / ges * 100}%;background:${p[2]}"></i></div></div>`).join('')}</div>` : '') + archi
       + `<h2>Letzte 7 Nächte</h2>` + verlauf('sleep') + verlauf('dauer') + bettzeiten() + `<h2>Monate</h2>` + monate('sleep') + monate('dauer');
@@ -1299,6 +1350,7 @@ document.addEventListener('click', async e => {
   if (s.seite) gehe(s.seite); else if (s.trend) { trend = { ...trend, m: s.trend, ab: 0 }; gehe('trends'); }
   else if (s.tag !== undefined) { datum = s.tag === '0' ? letzter || heute() : plusTage(datum, +s.tag); if (datum > heute()) datum = heute(); zeige(true); }
   else if ('eintrag' in s) { formTag = seite === 'home' && datum === letzter && letzter < heute() ? heute() : datum; gehe('tag'); }
+  else if (s.nacht) { nacht.m = s.nacht; nachtNeu(); } else if (s.phase) { nacht.ph = nacht.ph === s.phase ? '' : s.phase; nachtNeu(); }
   else if (s.zeit) { trend.z = +s.zeit; trend.ab = 0; zeige(); } else if (s.ab) { trend.ab = Math.max(0, trend.ab + +s.ab); zeige(); }
   else if (s.weg) { store.loescheEinheit(datum, +s.weg); rechne(); zeige(); toast('Training gelöscht'); }
   else if ('tagweg' in s) { store.loescheManuell(formTag); rechne(); datum = formTag; gehe('home'); toast('Eingaben gelöscht'); }
