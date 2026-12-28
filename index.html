@@ -923,19 +923,25 @@ const Google = (() => {
   const moeglich = () => !self.claude?.use && /^https?:$/.test(location.protocol), eingerichtet = () => GOOGLE_ID.endsWith('.apps.googleusercontent.com');
   const verbunden = () => merker(localStorage, 'google-verbunden') === '1';
   const schluessel = () => { try { const t = JSON.parse(merker(sessionStorage, 'google')); return t && t.bis > Date.now() + 6e4 ? t.t : null; } catch { return null; } };
-  function anmelden() { // Google meldet sich danach auf derselben Seite zurück
-    const status = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join(''); merker(localStorage, 'google-status', status);
-    location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ client_id: GOOGLE_ID, redirect_uri: adresse(), response_type: 'token', scope: RECHTE.join(' '), state: status }));
+  // Google meldet sich danach auf derselben Seite zurück. still = ohne sichtbares Fenster; geht das nicht, kommt sofort ein Fehler zurück.
+  function anmelden(still) {
+    const status = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join(''); merker(localStorage, 'google-status', status); merker(localStorage, 'google-still', still ? '1' : null);
+    const konto = merker(localStorage, 'google-konto'); // Nummer des zuletzt benutzten Kontos, falls mehrere angemeldet sind
+    location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ client_id: GOOGLE_ID, redirect_uri: adresse(), response_type: 'token', scope: RECHTE.join(' '), state: status, ...(still ? { prompt: 'none', ...(konto ? { authuser: konto } : {}) } : {}) }));
   }
   function rueckkehr() { // true = gerade angemeldet; wirft bei Ablehnung. Der Schlüssel verschwindet sofort aus der Adresszeile.
     const q = new URLSearchParams(location.hash.slice(1)); if (!q.has('state') || !(q.has('access_token') || q.has('error'))) return false;
-    const soll = merker(localStorage, 'google-status'); merker(localStorage, 'google-status', null); history.replaceState(null, '', adresse() + '#data');
+    const soll = merker(localStorage, 'google-status'); still = merker(localStorage, 'google-still') === '1'; merker(localStorage, 'google-status', null); merker(localStorage, 'google-still', null); history.replaceState(null, '', adresse() + (still ? '#home' : '#data'));
     if (!soll || q.get('state') !== soll) throw new Error('Die Anmeldung passt nicht zu dieser App. Bitte noch einmal verbinden.');
+    if (q.has('error') && still) throw new Error('Google möchte, dass du dich kurz neu anmeldest. Tippe auf „Neue Daten von Google holen“.');
     if (q.has('error')) throw new Error(q.get('error') === 'access_denied' ? 'Google hat die Freigabe nicht erteilt.' : 'Google meldet: ' + q.get('error'));
     const da = (q.get('scope') || '').split(' '); if (q.get('scope') && RECHTE.some(r => !da.includes(r))) throw new Error('Es fehlt eine Freigabe. Bitte noch einmal verbinden und alle Häkchen setzen.');
-    merker(sessionStorage, 'google', JSON.stringify({ t: q.get('access_token'), bis: Date.now() + (+q.get('expires_in') || 3600) * 1000 })); merker(localStorage, 'google-verbunden', '1'); return true;
+    merker(sessionStorage, 'google', JSON.stringify({ t: q.get('access_token'), bis: Date.now() + (+q.get('expires_in') || 3600) * 1000 })); merker(localStorage, 'google-verbunden', '1'); if (/^\d+$/.test(q.get('authuser') || '')) merker(localStorage, 'google-konto', q.get('authuser')); return true;
   }
-  function trennen() { merker(sessionStorage, 'google', null); merker(localStorage, 'google-verbunden', null); }
+  function trennen() { merker(sessionStorage, 'google', null); merker(localStorage, 'google-verbunden', null); merker(localStorage, 'google-konto', null); merker(localStorage, 'google-auto', null); }
+  // Merkt sich den Tag des automatischen Versuchs, damit es bei einem je Tag bleibt
+  const autoTag = d => merker(localStorage, 'google-auto', d);
+  const erreichbar = () => fetch(API, { mode: 'no-cors', signal: AbortSignal.timeout(5000) }).then(() => true, () => false);
   async function frage(pfad, frage, koerper) {
     for (let v = 0; ; v++) {
       let r; try { r = await fetch(API + pfad + (frage ? '?' + new URLSearchParams(frage) : ''), { method: koerper ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + schluessel(), ...(koerper ? { 'Content-Type': 'application/json' } : {}) }, body: koerper && JSON.stringify(koerper) }); }
@@ -964,7 +970,7 @@ const Google = (() => {
     for (const [k, name, art, feld, uhr] of [['schlaf', 'Schlaf', 'sleep', 'interval.civil_end_time'], ['ruhepuls', 'Ruhepuls', 'daily-resting-heart-rate', 'date'], ['hrv', 'HRV', 'daily-heart-rate-variability', 'date'], ['spo2', 'Blutsauerstoff', 'daily-oxygen-saturation', 'date'], ['atem', 'Atmung', 'daily-respiratory-rate', 'date'], ['temp', 'Hauttemperatur', 'daily-sleep-temperature-derivations', 'date'], ['vo2', 'VO₂max', 'daily-vo2-max', 'date'], ['training', 'Trainings', 'exercise', T], ['schritte', 'Schritte', 'steps', T, 1], ['strecke', 'Strecke', 'distance', T, 1], ['azm', 'Aktivzeit', 'active-zone-minutes', T, 1]]) { sag?.(name + ' wird geholt …'); roh[k] = await punkte(art, feld, von, bis, uhr); }
     roh.puls = await pulsMinuten(von, bis, sag); return Import.google(roh);
   }
-  return { moeglich, eingerichtet, verbunden, schluessel, anmelden, rueckkehr, trennen, holen };
+  return { moeglich, eingerichtet, verbunden, schluessel, anmelden, rueckkehr, trennen, holen, autoTag, erreichbar };
 })();
 
 // ==== app.js
@@ -1099,18 +1105,26 @@ function willkommen() {
 }
 function googleKarte(gh) {
   const zuletzt = store.docs.quellen?.google?.zuletzt, kopf = (t, c = 'var(--mut)') => `<div class="row">${icon('heart', 24, 'var(--pos)', 1.6)}<span class="grow"><b style="font-size:16px;font-weight:600">Google Health</b><br><span class="s" style="color:${c}">${t}</span></span></div>`;
-  if (Google.moeglich() && Google.eingerichtet()) return `<div class="card">${Google.verbunden() ? kopf('Verbunden' + (zuletzt ? `, zuletzt geholt am ${new Date(zuletzt).toLocaleString('de-DE', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}` : ''), 'var(--pos)') + `<button class="btn haupt" data-google="holen" style="margin:14px 0 10px">${icon('share', 18)}${arbeit ? esc(arbeit) : 'Neue Daten holen'}</button><button class="btn" data-google="trennen" style="margin:0">Verbindung trennen</button>` : kopf('Nicht verbunden') + `<p class="mut s" style="margin:12px 0">Du meldest dich bei Google an und erlaubst der App, Schlaf, Puls und Aktivität zu lesen. Die Daten gehen direkt von Google auf dieses Gerät. Ändern kann die App bei Google nichts.</p><button class="btn haupt" data-google="holen" style="margin:0">Mit Google Health verbinden</button>`}</div>`;
+  if (Google.moeglich() && Google.eingerichtet()) return `<div class="card">${Google.verbunden() ? kopf('Verbunden' + (zuletzt ? `, zuletzt geholt am ${new Date(zuletzt).toLocaleString('de-DE', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}` : ''), 'var(--pos)') + `<p class="mut s" style="margin:12px 0 0">Holt neue Daten jeden Tag von selbst, wenn du die App ab ${AB_UHR} Uhr das erste Mal öffnest.</p><button class="btn haupt" data-google="holen" style="margin:14px 0 10px">${icon('share', 18)}${arbeit ? esc(arbeit) : 'Neue Daten holen'}</button><button class="btn" data-google="trennen" style="margin:0">Verbindung trennen</button>` : kopf('Nicht verbunden') + `<p class="mut s" style="margin:12px 0">Du meldest dich bei Google an und erlaubst der App, Schlaf, Puls und Aktivität zu lesen. Die Daten gehen direkt von Google auf dieses Gerät. Ändern kann die App bei Google nichts.</p><button class="btn haupt" data-google="holen" style="margin:0">Mit Google Health verbinden</button>`}</div>`;
   return `<div class="card"><div class="row">${icon('heart', 24, 'var(--pos)', 1.6)}<span class="grow"><b style="font-size:16px;font-weight:600">Google Health</b><br><span class="mut s">Noch nicht direkt verbunden${gh ? `. Daten bis ${kurz(gh)} aus deiner Exportdatei` : ''}</span></span></div>
       <p class="mut s" style="margin:12px 0">Google gibt Daten nur an Apps heraus, die einmal bei Google angemeldet wurden. Diese Anmeldung fehlt noch. Bis dahin holst du neue Tage so: Export bei Google anfordern, dort nur „Google Health“ oder „Fitbit“ auswählen, die ZIP-Datei laden und hier einspielen.</p>
       <a class="btn" href="https://takeout.google.com/" target="_blank" rel="noopener">${icon('share', 18)}1. Export bei Google anfordern</a><label class="btn" for="datei" tabindex="0" style="margin:0">${icon('plus', 18)}2. ZIP-Datei einspielen</label></div>`;
 }
-async function googleHolen() { // ohne gültige Anmeldung erst zu Google, danach geht es von selbst weiter
-  if (arbeit) return; if (!Google.schluessel()) return Google.anmelden();
+async function googleHolen(still) { // ohne gültige Anmeldung erst zu Google, danach geht es von selbst weiter
+  if (arbeit) return; if (!Google.schluessel()) return Google.anmelden(still);
   const sag = t => { arbeit = t; document.querySelectorAll('[data-google=holen]').forEach(b => { b.textContent = t; }); }; sag('Verbinde mit Google …');
   try { const q = store.docs.quellen || {}, bis = [q.google?.bis, q.takeout?.bis, q.vault?.bis].filter(Boolean).sort().at(-1), von = [plusTage(bis || heute(), bis ? -3 : -90), heute()].sort()[0], e = await Google.holen(von, heute(), sag);
     arbeit = ''; if (!Object.keys(e.tage).length && !Object.keys(e.puls).length) { zeige(); return toast('Google hat für diese Tage noch keine Daten.'); }
     const r = store.uebernimm(e); rechne(); if (letzter) datum = letzter; gehe('home'); toast(`Von Google geholt: ${Object.keys(e.tage).length} Tage, ${r.einheiten} Trainings`);
-  } catch (x) { arbeit = ''; zeige(); toast(x.message); }
+  } catch (x) { arbeit = ''; if (/nicht erreichbar/.test(x.message)) Google.autoTag(null); zeige(); toast(x.message); }
+}
+// Einmal am Tag von selbst: beim ersten Öffnen ab 6 Uhr, auch wenn die App nur aus dem Hintergrund zurückkommt. Wer da gerade etwas eintippt, wird nicht gestört.
+const AB_UHR = 6; let prueft = false;
+async function googleAutomatisch() {
+  const jetzt = new Date(), ab = new Date(jetzt).setHours(AB_UHR, 0, 0, 0), frei = () => !arbeit && document.visibilityState === 'visible' && !['tag', 'training'].includes(seite) && !$('#view form')?.contains(document.activeElement);
+  if (prueft || !Google.moeglich() || !Google.eingerichtet() || !Google.verbunden() || +jetzt < ab || !frei() || Google.autoTag() === heute() || Date.parse(store.docs.quellen?.google?.zuletzt || 0) >= ab) return;
+  prueft = true; const da = await Google.erreichbar(); prueft = false; if (!da || !frei()) return; // ohne Netz beim nächsten Öffnen noch einmal
+  Google.autoTag(heute()); googleHolen(true);
 }
 const importKnopf = () => `<label class="btn haupt" for="datei" tabindex="0">${icon('share', 19)}${arbeit ? esc(arbeit) : 'Datei importieren'}</label>`;
 
@@ -1309,6 +1323,7 @@ document.addEventListener('pointerdown', grafZeigen); document.addEventListener(
 // Schild ausblenden: Maus verlässt die Seite, Scrollen oder Wechsel in ein anderes Fenster (daneben zeigen oder tippen erledigt grafZeigen)
 document.documentElement.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') grafWeg(); }); document.addEventListener('scroll', grafWeg, true); addEventListener('blur', grafWeg);
 addEventListener('popstate', () => { const h = location.hash.slice(1); if (ANSICHT[h] && h !== 'tag') { seite = h; zeige(true); } });
+document.addEventListener('visibilitychange', () => { if (bereit) googleAutomatisch(); });
 
 async function start(alt) {
   let neu = false, fehler = ''; if (Google.moeglich()) try { neu = Google.rueckkehr(); } catch (x) { fehler = x.message; }
@@ -1319,7 +1334,7 @@ async function start(alt) {
   const fuellen = () => alt?.form?.forEach(([i, v]) => { const x = document.getElementById(i); if (x) x.value = v; }); fuellen();
   const tippt = () => $('#view form')?.contains(document.activeElement);
   store.hoerer = nurStatus => { bereit = true; if (nurStatus) { if (seite === 'data' && !tippt()) zeige(); else if (!letzter) zeige(); return; } const vorher = letzter; rechne(); if (datum === vorher || !vorher) datum = letzter || heute(); if (!tippt()) zeige(); };
-  if (fehler) toast(fehler); if (neu) googleHolen();
+  if (fehler) toast(fehler); if (neu) googleHolen(); else if (!fehler) googleAutomatisch();
   if (cloud) { const ok = await store.verbinde(); if (!ok) { bereit = true; if (!letzter) zeige(); } }
 }
 const hot = self.claude?.hot;
