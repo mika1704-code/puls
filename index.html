@@ -798,60 +798,48 @@ const segs = v => { const l = v >= 85 ? 2 : v >= 60 ? 1 : 0; return `<span class
 const ring = (gr, w, p, c, inner) => { const r = (gr - w) / 2, m = gr / 2, L = 2 * Math.PI * r; return `<div class="ring" style="width:${gr}px;height:${gr}px"><svg width="${gr}" height="${gr}" aria-hidden="true"><circle cx="${m}" cy="${m}" r="${r}" fill="none" stroke="#ffffff1f" stroke-width="${w}"/>${p === null ? '' : `<circle class="w" cx="${m}" cy="${m}" r="${r}" fill="none" stroke="${c}" stroke-width="${w}" data-l="${L * Math.min(1, p)} ${L}" stroke-dasharray="0 ${L}" transform="rotate(-90 ${m} ${m})"/>`}</svg><div>${inner}</div></div>`; };
 const lin = (a, b, c, d) => x => c + (x - a) / ((b - a) || 1) * (d - c);
 const linie = p => p.map((q, i) => (i ? 'L' : 'M') + q[0].toFixed(1) + ' ' + q[1].toFixed(1)).join('');
-const stufen = (lo, hi, n = 4) => { const s = (hi - lo) / n || 1, p = 10 ** Math.floor(Math.log10(s)), st = [1, 2, 2.5, 5, 10].map(x => x * p).find(x => x >= s), a = []; for (let v = Math.ceil(lo / st - 1e-9) * st; v <= hi + 1e-9; v += st) a.push(+v.toFixed(6)); return a; };
 
-/* Diagramm. punkte [{d, v, t, lang}] (v darf null sein). stil:
-   'woche'  breite Spalten ohne Achse, Wert über Balken oder Punkt, letzter Tag hinterlegt
-   'monat'  Linie oder schmale Balken je Tag, Achse rechts, üblicher Bereich je Tag als Fläche, Durchschnitt gepunktet
-   'jahr'   Monatsschnitt als Strich mit Veränderung zum Vormonat, Tageswerte blass dahinter
-   c Farbe oder Funktion(Wert, Index), grenzen [[ab, Farbe] …] aufsteigend färbt die Linie nach Höhe, band [[unten, oben] | null …] je Punkt.
-   Drüberfahren und Antippen zeigen den genauen Wert (grafZeigen). */
+/* Diagramm. punkte [{d, v, t, lang}] (v darf null sein). Es gibt genau zwei Aussehen:
+   graf     ruhige grüne Linie mit Ringpunkten und Werten, letzter Punkt hinterlegt. Bis 13 Punkte trägt jeder seinen Wert,
+            darüber nur der höchste, der niedrigste und der letzte. t [oben, unten] oder Text beschriftet die Achse.
+   schlafgraf  nur für den Sleep Score: ein Strich je Abschnitt mit Durchschnitt und Veränderung, Tageswerte blass dahinter.
+   Die Skala folgt den Werten und umfasst mindestens spanne, damit kleine Schwankungen nicht groß aussehen; mit fest gilt genau min bis max. Drüberfahren und Antippen zeigen den genauen Wert (grafZeigen). */
 let grafNr = 0; const GRAF = {};
 const da0 = p => p.v !== null && p.v !== undefined;
-function graf({ punkte, stil = 'monat', art = 'linie', c = 'var(--rec-data)', grenzen, band, min, max, fmt = v => de(v), h = stil === 'woche' ? 196 : 226, achse, schritt, name = '', e = '', heben = true, gut }) {
-  const da = punkte.filter(da0); if (!da.length) return '<p class="mut s">In diesem Zeitraum gibt es keine Werte.</p>';
-  const woche = stil === 'woche', jahr = stil === 'jahr', W = 352, L = woche ? 2 : jahr ? 38 : 4, R = woche ? 2 : jahr ? 4 : 36, O = woche ? 28 : 14, B = h - (woche ? 40 : 28), n = punkte.length, id = 'g' + grafNr++, f = typeof c === 'function' ? c : () => c;
-  const alle = [...da.map(p => p.v), ...(band || []).flatMap(b => b || [])]; let lo = min ?? Math.min(...alle), hi = max ?? Math.max(...alle);
-  if (min === undefined) { const r = (hi - lo || 1) * (woche ? .3 : .08); lo -= r; if (max === undefined) hi += woche ? r * .3 : r; } if (hi <= lo) hi = lo + 1;
-  const sp = (W - L - R) / n, x = i => L + sp * (i + .5), y = lin(lo, hi, B, O), txt = (X, Y, t, g = 12.5, farbe = '#fff', a = 'middle', mehr = '') => `<text x="${X.toFixed(1)}" y="${Y.toFixed(1)}" text-anchor="${a}" font-size="${g}" fill="${farbe}"${mehr}>${esc(t)}</text>`;
-  let s = '';
-  if (woche) {
-    if (heben) s += `<rect x="${x(n - 1) - sp * .43}" y="0" width="${sp * .86}" height="${h}" rx="7" fill="#ffffff1c"/>`;
-    s += [0, 1, 2].map(i => `<path d="M${L} ${O + (B - O) * i / 2}H${W - R}" stroke="#ffffff1f" stroke-dasharray="1 5"/>`).join('');
-    if (art === 'balken') s += punkte.map((p, i) => da0(p) ? `<rect x="${x(i) - 9}" y="${y(p.v)}" width="18" height="${Math.max(2, B - y(p.v))}" rx="1.5" fill="${f(p.v, i)}"/>` : '').join('');
-    else s += punkte.map((_, i) => `<path d="M${x(i)} ${O}V${B}" stroke="#ffffff14"/>`).join('') + stuecke(punkte, x, y).map(t => `<path d="${linie(t.map(q => [q[0], q[1]]))}" fill="none" stroke="${f(da.at(-1).v, n - 1)}" stroke-width="2" stroke-linejoin="round"/>`).join('') + punkte.map((p, i) => da0(p) ? `<circle cx="${x(i)}" cy="${y(p.v)}" r="4" fill="#1d262b" stroke="${f(p.v, i)}" stroke-width="2"/>` : '').join('');
-    const w = i => punkte[i] && da0(punkte[i]) ? punkte[i].v : null, tal = i => art !== 'balken' && y(w(i)) < B - 18 && (w(i - 1) !== null || w(i + 1) !== null) && (w(i - 1) === null || w(i - 1) >= w(i)) && (w(i + 1) === null || w(i + 1) >= w(i));
-    s += punkte.map((p, i) => { const l = i === n - 1 && heben, z = l ? '#fff' : '#ffffff8c'; return (da0(p) ? txt(x(i), y(p.v) + (tal(i) ? 19 : art === 'balken' ? -7 : -10), fmt(p.v) + (e === '%' ? '%' : ''), 13, f(p.v, i).replace('var(--rec-lo)', '#ff5468')) : txt(x(i), B - 6, '–', 13, '#ffffff66'))
-      + (p.t ? txt(x(i), h - 16, p.t, 12.5, z) : txt(x(i), h - 23, wtag(p.d), 12, z) + txt(x(i), h - 8, +p.d.slice(8), 12.5, z)); }).join('');
-  } else {
-    const st = schritt ? Array.from({ length: Math.floor(hi / schritt) + 1 }, (_, i) => i * schritt).filter(v => v >= lo) : stufen(lo, hi);
-    s += st.map(v => `<path d="M${L} ${y(v)}H${W - R}" stroke="#ffffff1f" stroke-dasharray="1 4"/><text class="ax" x="${jahr ? L - 6 : W - R + 6}" y="${y(v) + 4}" text-anchor="${jahr ? 'end' : 'start'}">${achse ? achse(v) : fmt(v)}</text>`).join('');
-  }
-  if (stil === 'monat') {
-    const strich = grenzen ? `url(#${id}f)` : null, wert = mittel(da.map(p => p.v)), r = n <= 31 ? 2.7 : 0;
-    if (grenzen) s += `<defs><linearGradient id="${id}f" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="${B}" y2="${O}">${grenzen.map(([ab, farbe], i) => { const o = v => Math.max(0, Math.min(1, (v - lo) / (hi - lo))).toFixed(4); return `<stop offset="${o(ab)}" stop-color="${farbe}"/><stop offset="${i + 1 < grenzen.length ? o(grenzen[i + 1][0]) : 1}" stop-color="${farbe}"/>`; }).join('')}</linearGradient></defs>`;
-    if (band) { let t = []; const fl = [t]; band.forEach((b, i) => { if (b) t.push([x(i), y(Math.min(hi, b[1])), y(Math.max(lo, b[0]))]); else if (t.length) fl.push(t = []); }); s += fl.filter(t => t.length > 1).map(t => `<path d="${linie(t.map(q => [q[0], q[1]]))}${linie([...t].reverse().map(q => [q[0], q[2]])).replace('M', 'L')}Z" fill="${gut ? '#2fae7a' : typeof c === 'string' ? c : '#2fae7a'}" fill-opacity=".27"/>`).join(''); }
-    if (art === 'balken') s += punkte.map((p, i) => da0(p) && p.v > lo ? `<rect x="${x(i) - sp * .33}" y="${y(p.v)}" width="${sp * .66}" height="${Math.max(1, B - y(p.v))}" rx="${n <= 31 ? 1.5 : .5}" fill="${f(p.v, i)}"/>` : '').join('');
-    else {
-      const eine = strich || typeof c === 'string', b = n <= 31 ? 1.8 : 1.5; // sonst jede Hälfte eines Teilstücks in der Farbe ihres Punkts
-      s += stuecke(punkte, x, y).map(t => eine ? `<path d="${linie(t)}" fill="none" stroke="${strich || c}" stroke-width="${b}" stroke-linejoin="round"/>` : t.map((q, j) => { const m = o => [(q[0] + o[0]) / 2, (q[1] + o[1]) / 2], w = [t[j - 1] && m(t[j - 1]), q, t[j + 1] && m(t[j + 1])].filter(Boolean); return w.length > 1 ? `<path d="${linie(w)}" fill="none" stroke="${f(punkte[q[2]].v, q[2])}" stroke-width="${b}" stroke-linejoin="round" stroke-linecap="round"/>` : ''; }).join('')).join('');
-      const l = punkte.findLastIndex(da0); s += punkte.map((p, i) => da0(p) && i !== l && (r || !(punkte[i - 1] && da0(punkte[i - 1])) && !da0(punkte[i + 1])) ? `<circle cx="${x(i)}" cy="${y(p.v)}" r="${r || 1.6}" fill="#1d262b" stroke="${f(p.v, i)}" stroke-width="1.5"/>` : '').join('') + `<circle cx="${x(l)}" cy="${y(punkte[l].v)}" r="8" fill="${f(punkte[l].v, l)}" fill-opacity=".3"/><circle cx="${x(l)}" cy="${y(punkte[l].v)}" r="4" fill="${f(punkte[l].v, l)}"/>`;
-    }
-    const t = 'Ø ' + fmt(wert) + (e === '%' ? '%' : ''), pb = t.length * 6.6 + 12, yd = y(wert), platz = [.5, .36, .64, .22, .78, .1].map(a => { const X = L + (W - L - R) * a; return [X, Math.min(99, ...punkte.map((p, i) => da0(p) && Math.abs(x(i) - X) < pb / 2 + 4 ? Math.abs(y(p.v) - yd) : 99))]; }).reduce((a, b) => b[1] > a[1] + 3 ? b : a)[0], fa = art === 'balken' ? '#fff' : f(wert, -1);
-    s += `<path d="M${L} ${yd}H${W - R}" stroke="${fa}" stroke-width="1.3" stroke-dasharray="1.5 3"/><rect x="${platz - pb / 2}" y="${yd - 9}" width="${pb}" height="18" rx="6" fill="${fa}"/>${txt(platz, yd + 4.5, t, 12.5, '#0d1a16')}`;
-    s += `<path d="${punkte.map((p, i) => da0(p) ? `M${x(i).toFixed(1)} ${B + 3}v4` : '').join('')}" stroke="#ffffff40" stroke-width="${Math.min(2, sp * .5)}"/>`;
-    const je = Math.max(1, Math.ceil(n / 5)); s += punkte.map((p, i) => (n - 1 - i) % je ? '' : txt(Math.min(x(i), W - R - 12), h - 5, p.t ?? kurz(p.d), 12, '#ffffff80')).join('');
-  }
-  if (jahr) {
-    const g = []; punkte.forEach((p, i) => { const k = p.d.slice(0, 7); if (g.at(-1)?.k !== k) g.push({ k, a: i, v: [] }); const m = g.at(-1); m.b = i; if (da0(p)) m.v.push(p.v); });
-    s += stuecke(punkte, x, y).map(t => `<path d="${linie(t)}" fill="none" stroke="#ffffff2e" stroke-width="1"/>`).join(''); let vor = null;
-    s += g.map((m, i) => { const a = x(m.a) - sp / 2, b = x(m.b) + sp / 2, X = (a + b) / 2, eng = b - a < 40, gr = b - a < 32 ? 11 : 13, mon = b - a < 14 ? '' : txt(X, h - 6, MONATE[+m.k.slice(5) - 1].slice(0, eng && g.length > 9 ? 1 : 3), 12, '#ffffff80'); let r = (i ? `<path d="M${a} ${O}V${B + 6}" stroke="#ffffff1f"/>` : '') + mon; if (!m.v.length) { vor = null; return r; }
-      const v = mittel(m.v), ch = vor && m.v.length >= 7 ? Math.round((v - vor) / Math.abs(vor) * 100) : null, fa = ch && gut ? Math.sign(ch) === gut ? 'var(--pos)' : 'var(--warn)' : '#fff', halo = ' stroke="#1b2328" stroke-width="3.5" paint-order="stroke" stroke-linejoin="round"', yv = y(v);
-      r += `<path data-m="${m.k}" d="M${a + 1.5} ${yv}H${b - 1.5}" stroke="${fa}" stroke-width="2.4"/>`; if (b - a >= 18) { r += txt(X, yv - 7, (achse ? achse(v) : fmt(v)) + (e === '%' && !eng ? '%' : ''), gr, '#fff', 'middle', halo); if (ch !== null) r += txt(X, yv + 17, (ch > 0 ? '+' : ch < 0 ? '−' : '±') + Math.abs(ch) + '%', gr - 1, fa, 'middle', halo); }
-      vor = m.v.length >= 7 ? v : null; return r; }).join('');
-  }
-  GRAF[id] = { punkte, x, y, fmt, f, O, B, W, name, e };
-  return `<div class="graf" data-g="${id}"><svg viewBox="0 0 ${W} ${h}" role="img" aria-label="${esc(name)}, zuletzt ${esc(fmt(da.at(-1).v))}">${s}<g pointer-events="none"></g></svg></div>`;
+const GRUEN = '#00F19F', LEER = '<p class="mut s">In diesem Zeitraum gibt es keine Werte.</p>';
+const svgText = (X, Y, t, g = 12.5, farbe = '#fff', halo = false) => `<text x="${X.toFixed(1)}" y="${Y.toFixed(1)}" text-anchor="middle" font-size="${g}" fill="${farbe}"${halo ? ' stroke="#1f282d" stroke-width="3.5" paint-order="stroke" stroke-linejoin="round"' : ''}>${esc(t)}</text>`;
+const grafHuelle = (g, h, s, letzterWert) => { const id = 'g' + grafNr++; GRAF[id] = { f: () => GRUEN, W: 352, ...g }; return `<div class="graf" data-g="${id}"><svg viewBox="0 0 352 ${h}" role="img" aria-label="${esc(g.name)}, zuletzt ${esc(g.fmt(letzterWert))}">${s}<g pointer-events="none"></g></svg></div>`; };
+function graf({ punkte, min = 0, max = 0, fest = false, spanne = 0, fmt = v => de(v), klein = fmt, name = '', e = '', heben = true }) {
+  const da = punkte.filter(da0); if (!da.length) return LEER;
+  const W = 352, h = 196, O = 28, B = h - 40, n = punkte.length, alle = n <= 13, rand = alle ? 2 : 10, vs = da.map(p => p.v); let lo = Math.min(...vs), hi = Math.max(...vs);
+  if (fest) [lo, hi] = [min, max]; else { const eng = Math.max(0, spanne - hi + lo) / 2; lo -= eng; hi += eng; const r = (hi - lo || 1) * .3; lo -= r; hi += r * .3; } if (hi <= lo) hi = lo + 1;
+  const sp = (W - 2 * rand) / n, x = i => rand + sp * (i + .5), y = lin(lo, hi, B, O), l = punkte.findLastIndex(da0), je = alle ? n > 8 && Array.isArray(punkte[0].t) === false && punkte[0].t.length > 4 ? 3 : 1 : Math.max(1, Math.ceil(n / 5)), marke = i => (n - 1 - i) % je === 0, sb = Math.max(26, Math.min(sp * .86, 43));
+  let s = heben ? `<rect x="${Math.min(W - sb, x(n - 1) - sb / 2)}" y="0" width="${sb}" height="${h}" rx="7" fill="#ffffff1c"/>` : '';
+  s += [0, 1, 2].map(i => `<path d="M2 ${O + (B - O) * i / 2}H${W - 2}" stroke="#ffffff1f" stroke-dasharray="1 5"/>`).join('') + punkte.map((_, i) => alle || marke(i) ? `<path d="M${x(i)} ${O}V${B}" stroke="#ffffff14"/>` : '').join('');
+  s += stuecke(punkte, x, y).map(t => `<path d="${linie(t)}" fill="none" stroke="${GRUEN}" stroke-opacity=".75" stroke-width="${alle ? 2 : 1.7}" stroke-linejoin="round" stroke-linecap="round"/>`).join('');
+  const w = i => punkte[i] && da0(punkte[i]) ? punkte[i].v : null, hoch = w(l) === hi ? l : punkte.findLastIndex(p => p.v === Math.max(...vs)), tief = punkte.findLastIndex(p => p.v === Math.min(...vs)), wichtig = i => i === l || i === hoch || i === tief;
+  s += punkte.map((p, i) => !da0(p) ? '' : n <= 31 || wichtig(i) ? `<circle cx="${x(i)}" cy="${y(p.v)}" r="${alle ? 4 : wichtig(i) ? 3.6 : 2.5}" fill="#1d262b" stroke="${GRUEN}" stroke-width="${alle ? 2 : 1.6}"/>` : w(i - 1) === null && w(i + 1) === null ? `<circle cx="${x(i)}" cy="${y(p.v)}" r="1.4" fill="${GRUEN}"/>` : '').join('');
+  const tal = i => (w(i - 1) !== null || w(i + 1) !== null) && (w(i - 1) === null || w(i - 1) >= w(i)) && (w(i + 1) === null || w(i + 1) >= w(i)), nah = i => i !== l && Math.abs(x(i) - x(l)) < 34 && Math.abs(y(w(i)) - y(w(l))) < 24;
+  const unten = i => y(w(i)) < B - 18 && (alle ? tal(i) : i === l && l !== hoch && l !== tief ? nah(hoch) || !nah(tief) && tal(i) : i === tief && hoch !== tief);
+  s += punkte.map((p, i) => { const z = i === n - 1 && heben ? '#fff' : '#ffffff8c', X = Math.max(14, Math.min(W - 14, x(i))), t = p.t ?? [wtag(p.d), +p.d.slice(8)];
+    return (da0(p) ? alle || wichtig(i) ? svgText(X, y(p.v) + (unten(i) ? 19 : -10), klein(p.v) + (e === '%' ? '%' : ''), n > 8 ? 12 : 13, GRUEN, true) : '' : alle ? svgText(x(i), B - 6, '–', 13, '#ffffff66') : '')
+      + (!marke(i) ? '' : Array.isArray(t) ? svgText(x(i), h - 23, t[0], 12, z) + svgText(x(i), h - 8, t[1], 12.5, z) : svgText(Math.max(21, Math.min(W - 21, x(i))), h - 16, t, 12, z)); }).join('');
+  return grafHuelle({ punkte, x, y, fmt, O, B, name, e }, h, s, da.at(-1).v);
+}
+// abschnitte [{a, b, t, genug}]: erster und letzter Index in punkte, Beschriftung, nötige Zahl an Werten für einen Vergleich
+function schlafgraf({ punkte, abschnitte, fmt = v => de(v), name = '', e = '' }) {
+  const da = punkte.filter(da0); if (!da.length) return LEER;
+  const W = 352, h = 226, L = 38, R = 4, O = 18, zwei = Array.isArray(abschnitte[0].t), B = h - (zwei ? 42 : 28), sp = (W - L - R) / punkte.length, x = i => L + sp * (i + .5), y = lin(0, 100, B, O); let vor = null;
+  let s = [0, 25, 50, 75, 100].map(v => `<path d="M${L} ${y(v)}H${W - R}" stroke="#ffffff1f" stroke-dasharray="1 4"/><text class="ax" x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('');
+  s += stuecke(punkte, x, y).map(t => `<path d="${linie(t)}" fill="none" stroke="#ffffff2e" stroke-width="1"/>`).join('');
+  s += abschnitte.map((m, i) => { const a = x(m.a) - sp / 2, b = x(m.b) + sp / 2, X = (a + b) / 2, br = b - a, gr = br < 32 ? 11 : 13, v = punkte.slice(m.a, m.b + 1).filter(da0).map(p => p.v);
+    let r = `<path d="M${a} ${O}V${B + 6}" stroke="#ffffff1f"/>` + (br < 14 ? '' : zwei ? svgText(X, h - 21, m.t[0], 12, '#ffffff80') + svgText(X, h - 6, m.t[1], 12.5, '#ffffff80') : svgText(X, h - 6, m.t, 12, '#ffffff80'));
+    if (!v.length) { vor = null; return r; }
+    const w = mittel(v), ch = vor && v.length >= m.genug ? Math.round((w - vor) / vor * 100) : null, fa = ch ? ch > 0 ? 'var(--pos)' : 'var(--warn)' : '#fff', yv = y(w), tief = yv + 17 > B - 2;
+    r += `<path data-m="${m.a}" d="M${a + 1.5} ${yv}H${b - 1.5}" stroke="${fa}" stroke-width="2.4"/>`;
+    if (br >= 18) { r += svgText(X, yv - (tief && ch !== null ? 22 : 7), fmt(w) + (br < 32 ? '' : e), gr, '#fff', true); if (ch !== null) r += svgText(X, yv + (tief ? -7 : 17), (ch > 0 ? '+' : ch < 0 ? '−' : '±') + Math.abs(ch) + '%', gr - (br < 32 ? 1.5 : 1), fa, true); }
+    vor = v.length >= m.genug ? w : null; return r; }).join('');
+  return grafHuelle({ punkte, x, y, fmt, O, B, name, e }, h, s, da.at(-1).v);
 }
 const stuecke = (punkte, x, y) => { let t = []; const a = [t]; punkte.forEach((p, i) => { if (da0(p)) t.push([x(i), y(p.v), i]); else if (t.length) a.push(t = []); }); return a.filter(t => t.length); };
 let grafUhr = 0, grafOffen = null; // höchstens ein Schild gleichzeitig
@@ -934,24 +922,25 @@ const bio = d => { if (!BIO.has(d)) BIO.set(d, Scores.biologischesAlter(D.tage, 
 // ---------- Metriken: ein Zugriff für alle Listen und Diagramme ----------
 const roh = f => d => D.tage[d]?.[f] ?? null, score = k => d => E[d]?.[k].wert ?? null;
 const effizienz = d => { const t = D.tage[d], a = Scores.minuten(t?.bettzeit), b = Scores.minuten(t?.aufwachen); if (a === null || b === null || !t.schlaf_h) return null; const f = ((b - a + 1440) % 1440) / 60; return f && t.schlaf_h <= f * 1.02 ? Math.min(100, t.schlaf_h / f * 100) : null; };
+const tsd = v => v >= 1000 ? de(v / 1000, 1) + 'k' : de(v);
 const M = {
-  recovery: { n: 'Erholung', i: 'heart', g: score('recovery'), e: '%', c: recFarbe, art: 'balken', min: 0, max: 100, gut: 1 },
-  sleep: { n: 'Sleep Score', i: 'moon', g: score('schlaf'), e: '%', c: 'var(--sleep)', art: 'balken', min: 0, max: 100, gut: 1 },
-  strain: { n: 'Belastung', i: 'flame', g: score('strain'), e: '', nk: 1, c: 'var(--strain)', art: 'balken', min: 0, max: 21, s: 7 },
-  stress: { n: 'Stress', i: 'gauge', g: d => ST[d]?.wert ?? null, e: '', nk: 1, c: 'var(--rec-data)', art: 'balken', min: 0, max: 3, s: 1, gut: -1 },
+  recovery: { n: 'Erholung', i: 'heart', g: score('recovery'), e: '%', c: recFarbe, gut: 1 },
+  sleep: { n: 'Sleep Score', i: 'moon', g: score('schlaf'), e: '%', c: 'var(--sleep)', gut: 1 },
+  strain: { n: 'Belastung', i: 'flame', g: score('strain'), e: '', nk: 1, c: 'var(--strain)' },
+  stress: { n: 'Stress', i: 'gauge', g: d => ST[d]?.wert ?? null, e: '', nk: 1, c: 'var(--rec-data)', gut: -1 },
   alter: { n: 'Biologisches Alter', i: 'clock', g: d => bio(d)?.alter ?? null, e: 'Jahre', nk: 1, c: 'var(--pos)' },
   hrv: { n: 'HRV', lang: 'Herzratenvariabilität', i: 'hrv', g: roh('hrv'), e: 'ms', c: 'var(--rec-data)', gut: 1 },
   rhr: { n: 'Ruhepuls', i: 'rhr', g: roh('ruhepuls'), e: 'S/min', c: 'var(--rec-data)', gut: -1 },
-  dauer: { n: 'Schlafdauer', i: 'clock', g: roh('schlaf_h'), e: 'Std.', f: std, c: 'var(--sleep)' },
+  dauer: { n: 'Schlafdauer', i: 'clock', g: roh('schlaf_h'), e: 'Std.', f: std, spanne: .25, c: 'var(--sleep)' },
   effizienz: { n: 'Schlafeffizienz', i: 'efficiency', g: effizienz, e: '%', c: 'var(--sleep)', gut: 1 },
   tief: { n: 'Tiefschlaf', i: 'moon', g: roh('tiefschlaf_min'), e: 'Std.', f: hm, c: 'var(--deep)' },
   rem: { n: 'REM-Schlaf', i: 'moon', g: roh('rem_min'), e: 'Std.', f: hm, c: 'var(--rem)' },
   atem: { n: 'Atemfrequenz', i: 'lungs', g: roh('atemfrequenz'), e: '/min', nk: 1, c: 'var(--rec-data)' },
   spo2: { n: 'Blutsauerstoff', i: 'drop', g: roh('spo2'), e: '%', nk: 1, c: 'var(--rec-data)' },
   temp: { n: 'Hauttemperatur', i: 'thermo', g: roh('hauttemp_nacht'), e: '°C', nk: 1, c: 'var(--rec-data)' },
-  steps: { n: 'Schritte', i: 'steps', g: roh('schritte'), e: '', c: 'var(--strain)', art: 'balken', min: 0, achse: v => v >= 1000 ? de(v / 1000) + 'k' : v },
-  training: { n: 'Training', i: 'dumbbell', g: roh('training_min'), e: 'Std.', f: hm, c: 'var(--strain)', art: 'balken', min: 0 },
-  kalorien: { n: 'Aktive Kalorien', i: 'flame', g: roh('kalorien'), e: 'kcal', c: 'var(--strain)', art: 'balken', min: 0 },
+  steps: { n: 'Schritte', i: 'steps', g: roh('schritte'), e: '', c: 'var(--strain)', klein: tsd },
+  training: { n: 'Training', i: 'dumbbell', g: roh('training_min'), e: 'Std.', f: hm, c: 'var(--strain)' },
+  kalorien: { n: 'Aktive Kalorien', i: 'flame', g: roh('kalorien'), e: 'kcal', c: 'var(--strain)', klein: tsd },
   vo2: { n: 'VO₂max', i: 'lungs', g: roh('vo2max'), e: 'ml/kg/min', nk: 1, c: 'var(--rec-data)' },
 };
 for (const m of Object.values(M)) m.f ??= v => de(v, m.nk || 0);
@@ -974,31 +963,38 @@ const kopf = zurueck => { const h = heute(), t = datum === h ? 'Heute' : datum =
   return `<header class="kopf">${zurueck ? `<button data-seite="home" aria-label="Zurück">${icon('back', 25, '#fff', 2.2)}</button>` : `<button data-eintrag aria-label="Tag eintragen">${icon('plus', 24, '#fff', 2)}</button>`}<div class="pill"><button data-tag="-1" aria-label="Vorheriger Tag">${icon('back', 19, '#fff', 2.4)}</button><button class="cap" data-tag="0" aria-label="Zum letzten Tag mit Daten">${t}</button><button data-tag="1" aria-label="Nächster Tag"${datum >= h ? ' disabled' : ''}>${icon('next', 19, '#fff', 2.4)}</button></div><button data-seite="data" aria-label="Profil und Einstellungen">${icon('gear', 24, '#fff', 1.8)}</button></header>`; };
 const held = (k, d, titel, sub = '') => `<div class="hero">${ring(224, 15, anteil(k, d), farbe(k, d), `<div class="big">${ringWert(k, d)}</div><div class="cap">${titel}</div><div class="mut s" style="margin-top:6px">${sub}</div>`)}</div>`;
 const keinTag = () => `<div class="tip"><b>Für diesen Tag gibt es keine Daten</b><p>${letzter ? `Der letzte Tag mit Daten ist ${wtag(letzter)}, der ${kurz(letzter)}.` : ''}</p></div>${letzter ? `<button class="btn" data-tag="0">Zum letzten Tag</button>` : ''}<button class="btn haupt" data-eintrag>Tag eintragen</button>`;
-// ---------- Verläufe: bis 8 Tage Wochenbild, bis 3 Monate Tageslinie, darüber Monatsbild ----------
+// ---------- Verläufe: Sleep Score immer als Striche je Abschnitt, alles andere immer als grüne Linie ----------
 const GRENZEN_F = { recovery: [[0, 'var(--rec-lo)'], [34, 'var(--rec-mid)'], [67, 'var(--rec-hi)']], sleep: [[0, 'var(--rec-lo)'], [60, 'var(--rec-mid)'], [85, 'var(--rec-hi)']], stress: [[0, 'var(--rec-hi)'], [1, 'var(--rec-mid)'], [2, 'var(--rec-lo)']] };
 const ab = (k, i) => k === 'stress' ? de(GRENZEN_F[k][i][0], 1) : GRENZEN_F[k][i][0] + ' %';
-// Ampel für Werte mit klarer guter Richtung: üblich oder besser grün, bis 1,5 Standardabweichungen schlechter gelb, darüber hinaus rot (Setzung)
-const ampel = (v, b, gut) => { if (!b) return 'var(--rec-data)'; const z = (v - (b[0] + b[1]) / 2) / ((b[1] - b[0]) / 2 || 1) * gut; return z >= -1 ? 'var(--rec-hi)' : z >= -3 ? 'var(--rec-mid)' : 'var(--rec-lo)'; };
-function zeichne(k, bis, n) {
-  const m = M[k], r = reihe(k, bis, n), basis = { name: m.n, e: m.e, min: m.min, max: m.max, fmt: m.f, achse: m.achse, schritt: m.s, gut: m.gut };
-  if (n <= 8) return graf({ ...basis, stil: 'woche', punkte: r, art: m.art, c: k === 'stress' ? stressFarbe : m.c });
-  if (n > 100) { const s = {}, e = r.findIndex(p => p.v !== null); if (e > 0) r.splice(0, Math.max(0, r.findIndex(p => p.d.slice(0, 7) === r[e].d.slice(0, 7)))); // leere Monate vor den ersten Daten weglassen
-    r.forEach(p => { if (p.v !== null) (s[p.d.slice(0, 7)] ??= []).push(p.v); }); return graf({ ...basis, stil: 'jahr', punkte: r.map(p => ({ ...p, lang: `${wtag(p.d)}, ${kurz(p.d)} · Ø ${MONATE[+p.d.slice(5, 7) - 1]} ${s[p.d.slice(0, 7)] ? m.f(mittel(s[p.d.slice(0, 7)])) : ''}` })), c: m.c }); }
-  if (['steps', 'training', 'kalorien'].includes(k)) return graf({ ...basis, punkte: r, art: 'balken', c: m.c });
-  const band = r.map(p => k === 'alter' ? null : ueblich(k, p.d)), g = GRENZEN_F[k], stufe = v => g.findLast(x => v >= x[0])[1], c = g ? stufe : m.gut ? (v, i) => i < 0 ? '#5fe3ae' : ampel(v, band[i], m.gut) : m.c;
-  return graf({ ...basis, punkte: r, c, grenzen: g, band: band.some(Boolean) ? band : null });
+// Fasst Tage zusammen: bis 8 Tage einzeln, 'woche' in Siebenerblöcken vom letzten Tag aus rückwärts, 'monat' nach Kalendermonat.
+// Ein Rest am Anfang wird unter 4 Tagen dem ersten Wochenblock zugeschlagen und unter 7 Tagen als Monat weggelassen.
+function bloecke(r, art) {
+  if (art === 'monat') { const e = r.findIndex(p => p.v !== null); if (e > 0) r = r.slice(Math.max(0, r.findIndex(p => p.d.slice(0, 7) === r[e].d.slice(0, 7)))); const w = r.findIndex(p => p.d.slice(0, 7) !== r[0].d.slice(0, 7)); if (w > 0 && w < 7 && r.slice(w).some(p => p.v !== null)) r = r.slice(w); }
+  const l = []; r.forEach((p, i) => { const k = art === 'tag' ? i : art === 'monat' ? p.d.slice(0, 7) : -Math.floor((r.length - 1 - i) / 7); if (l.at(-1)?.k !== k) l.push({ k, a: i }); l.at(-1).b = i; });
+  if (art === 'woche' && l.length > 1 && l[0].b - l[0].a < 3) { l[1].a = 0; l.shift(); }
+  for (const g of l) { const A = r[g.a].d, Z = r[g.b].d, v = da(r.slice(g.a, g.b + 1)); g.v = v.length ? mittel(v) : null; g.bis = Z; g.spanne = art === 'tag' ? `${wtag(A)}, ${kurz(A)}` : art === 'monat' ? `Ø ${MONATE[+A.slice(5, 7) - 1]} ${A.slice(0, 4)}` : `Ø ${A.slice(0, 7) === Z.slice(0, 7) ? +A.slice(8) + '.' : kurz(A)} – ${kurz(Z)}`; g.genug = { tag: 1, woche: 4, monat: 7 }[art]; }
+  return { r, l };
 }
-const legende = (k, n) => { if (k === 'alter' && n <= 100) return ''; const m = M[k], p = (f, t) => `<span><i style="background:${f}"></i>${t}</span>`; if (n <= 8) return ''; if (n > 100) return `<div class="leg">${p('#fff', 'Monatsschnitt')}<span>% = Veränderung zum Vormonat</span>${m.gut ? p('var(--pos)', 'besser') + p('var(--warn)', 'schlechter') : ''}</div>`; if (['steps', 'training', 'kalorien'].includes(k)) return '';
-  const b = `<span><i style="height:9px;background:${m.gut || GRENZEN_F[k] ? '#2fae7a80' : m.c + ';opacity:.5'}"></i>dein üblicher Bereich</span>`, [x, y, z] = ['var(--rec-hi)', 'var(--rec-mid)', 'var(--rec-lo)'];
-  return `<div class="leg">${b}${GRENZEN_F[k] ? k === 'stress' ? p(x, 'niedrig') + p(y, 'mittel, ab 1') + p(z, 'hoch, ab 2') : p(x, `ab ${ab(k, 2)}`) + p(y, `ab ${ab(k, 1)}`) + p(z, 'darunter') : m.gut ? p(x, 'üblich oder besser') + p(y, 'etwas schlechter') + p(z, 'deutlich schlechter') : ''}</div>`; };
+const stufeFuer = (k, n) => n <= 8 ? 'tag' : k === 'sleep' ? n <= 31 ? 'woche' : 'monat' : n <= 31 ? 'tag' : n <= 100 ? 'woche' : 'monat';
+const monatKurz = (d, eng) => MONATE[+d.slice(5, 7) - 1].slice(0, eng ? 1 : 3);
+function zeichne(k, bis, n) {
+  const m = M[k], art = stufeFuer(k, n), { r, l } = bloecke(reihe(k, bis, n), art);
+  if (k === 'sleep') { l.forEach(g => { g.t = art === 'tag' ? [wtag(g.bis), +g.bis.slice(8)] : art === 'monat' ? monatKurz(g.bis, l.length > 9) : `${+r[g.a].d.slice(8)}.–${+g.bis.slice(8)}.`; });
+    return schlafgraf({ name: m.n, e: m.e, fmt: m.f, abschnitte: l, punkte: art === 'tag' ? r : r.map((p, i) => { const g = l.find(g => i <= g.b); return { ...p, lang: `${wtag(p.d)}, ${kurz(p.d)} · ${g.v === null ? '' : `Ø ${art === 'monat' ? MONATE[+p.d.slice(5, 7) - 1] : 'Woche'} ${m.f(g.v)}`}` }; }) }); }
+  return graf({ name: m.n, e: m.e, spanne: m.spanne ?? 5 / 10 ** (m.nk || 0), fmt: m.f, klein: m.klein && l.length > 8 ? m.klein : m.f, punkte: art === 'tag' ? n <= 8 ? r : r.map(p => ({ ...p, t: kurz(p.d) })) : l.map(g => ({ d: g.bis, v: g.v, lang: g.spanne, t: art === 'monat' ? monatKurz(g.bis) : kurz(g.bis) })) });
+}
+const legende = (k, n) => { const art = stufeFuer(k, n), p = (f, t) => `<span><i style="background:${f}"></i>${t}</span>`;
+  if (k === 'sleep') return `<div class="leg">${p('#fff', { tag: 'Wert der Nacht', woche: 'Wochenschnitt', monat: 'Monatsschnitt' }[art])}<span>% = Veränderung ${{ tag: 'zur Nacht davor', woche: 'zur Woche davor', monat: 'zum Vormonat' }[art]}</span>${p('var(--pos)', 'besser') + p('var(--warn)', 'schlechter')}</div>`;
+  return n <= 8 ? '' : `<p class="mut s" style="margin-top:8px">${{ tag: 'Ein Punkt je Tag. Beschriftet sind der höchste, der niedrigste und der letzte Wert.', woche: 'Jeder Punkt ist der Durchschnitt von 7 Tagen.', monat: 'Jeder Punkt ist ein Monatsschnitt.' }[art]}</p>`; };
+const bild = (k, bis, n) => { const g = zeichne(k, bis, n); return g === LEER ? g : g + legende(k, n); };
 const stressFarbe = v => GRENZEN_F.stress.findLast(x => v >= x[0])[1], stressWort = v => v < 1 ? 'Niedrig' : v < 2 ? 'Mittel' : 'Hoch';
-const verlauf = (k, n = 7, titel) => { const m = M[k]; return `<div class="card"><button data-trend="${k}" class="row sp" style="width:100%;padding:4px 0" aria-label="${titel || m.lang || m.n} in Trends öffnen"><span class="cap">${titel || m.lang || m.n}${m.e && m.e !== '%' ? ` (${m.e})` : ''}</span>${icon('next', 18)}</button>${zeichne(k, datum, n)}${legende(k, n)}</div>`; };
+const verlauf = (k, n = 7, titel) => { const m = M[k]; return `<div class="card"><button data-trend="${k}" class="row sp" style="width:100%;padding:4px 0" aria-label="${titel || m.lang || m.n} in Trends öffnen"><span class="cap">${titel || m.lang || m.n}${m.e && m.e !== '%' ? ` (${m.e})` : ''}</span>${icon('next', 18)}</button>${bild(k, datum, n)}</div>`; };
 // Aufteilung der Tage: feste Stufen bei Erholung und Schlaf, sonst gegen den üblichen Bereich des jeweiligen Tages
 function aufteilung(k, bis, n) {
   if (k === 'alter') return '';
   const m = M[k], r = reihe(k, bis, n).filter(p => p.v !== null), g = GRENZEN_F[k]; let l;
-  if (g) l = [2, 1, 0].map(i => [[`Niedrig, unter ${ab(k, 1)}`, `Mittel, ab ${ab(k, 1)}`, `Hoch, ab ${ab(k, 2)}`][i], g[i][1], r.filter(p => p.v >= g[i][0] && (i === 2 || p.v < g[i + 1][0])).length]);
-  else { const z = [0, 0, 0]; r.forEach(p => { const b = ueblich(k, p.d); if (b) z[p.v > b[1] ? 0 : p.v < b[0] ? 2 : 1]++; }); const [o, u] = m.gut ? m.gut > 0 ? ['var(--pos)', 'var(--warn)'] : ['var(--warn)', 'var(--pos)'] : ['#8fc4ec', '#4d7fa6']; l = [['Höher als üblich', o, z[0]], ['Üblich', '#7f8b92', z[1]], ['Niedriger als üblich', u, z[2]]]; }
+  if (g) l = [2, 1, 0].map(i => [[`Niedrig, unter ${ab(k, 1)}`, `Mittel, ab ${ab(k, 1)}`, `Hoch, ab ${ab(k, 2)}`][i], ['#5b666c', '#00a872', GRUEN][i], r.filter(p => p.v >= g[i][0] && (i === 2 || p.v < g[i + 1][0])).length]);
+  else { const z = [0, 0, 0]; r.forEach(p => { const b = ueblich(k, p.d); if (b) z[p.v > b[1] ? 0 : p.v < b[0] ? 2 : 1]++; }); l = [['Höher als üblich', GRUEN, z[0]], ['Üblich', '#00a872', z[1]], ['Niedriger als üblich', '#5b666c', z[2]]]; }
   const s = l.reduce((t, x) => t + x[2], 0); if (s < 7) return '';
   return `<div class="card"><div class="cap">${m.n}, Aufteilung (Tage)</div><div class="split">${l.map(x => x[2] ? `<i style="flex:${x[2]};background:${x[1]}"></i>` : '').join('')}</div>${l.map(x => `<div class="brk"><i style="background:${x[1]}"></i><b class="num" style="margin:0;min-width:42px">${x[2]}×</b>${x[0]}<span class="mut num" style="margin-left:auto">${de(x[2] / s * 100)} %</span></div>`).join('')}</div>`;
 }
@@ -1095,7 +1091,7 @@ const ANSICHT = {
     const p = D.puls[d]; let zonen = '';
     if (r.ruhepuls && r.hfmax) { const z = [0, 0, 0, 0, 0]; if (p) p.hf.forEach(h => { if (h) z[zone(h)]++; }); else ein.forEach(e => { if (e.hf_avg) z[zone(e.hf_avg)] += e.dauer_min; }); const mx = Math.max(...(p ? z.slice(1) : z)), summe = z.reduce((a, b) => a + b, 0);
       if (summe) zonen = `<div class="card"><div class="cap">${p ? 'Herzfrequenzzonen' : 'Trainings nach Intensität'}</div>${[4, 3, 2, 1, ...(p ? [] : [0])].map(i => `<div class="st"><div class="row"><span>${ZN[i]}</span><span class="mut s">${de(r.ruhepuls + [0, .3, .4, .6, .85][i] * (r.hfmax - r.ruhepuls))} S/min aufwärts</span><span class="num">${hm(z[i])}</span></div><div class="bahn"><i style="width:${mx ? z[i] / mx * 100 : 0}%;background:${ZF[i]}"></i></div></div>`).join('')}<p class="mut s" style="margin-top:10px">Prozent deiner Herzfrequenzreserve, Maximalpuls ${de(r.hfmax)}. ${p ? '' : 'Jedes Training zählt ganz zu der Zone seines Durchschnittspulses, weil der genaue Pulsverlauf fehlt.'}</p></div>`; }
-    let kurve = ''; if (p) { const pk = []; for (let i = 0; i < 1440; i += 10) { const s = p.hf.slice(i, i + 10).filter(Boolean); pk.push({ d, v: s.length ? Math.round(mittel(s)) : null, t: hm(i), lang: hm(i) + ' Uhr' }); } kurve = `<div class="card"><div class="cap">Puls über den Tag</div>${graf({ name: 'Puls', e: 'S/min', punkte: pk, c: 'var(--strain)' })}</div>`; }
+    let kurve = ''; if (p) { const pk = []; for (let i = 0; i < 1440; i += 10) { const s = p.hf.slice(i, i + 10).filter(Boolean); pk.push({ d, v: s.length ? Math.round(mittel(s)) : null, t: hm(i), lang: hm(i) + ' Uhr' }); } kurve = `<div class="card"><div class="cap">Puls über den Tag</div>${graf({ name: 'Puls', e: 'S/min', punkte: pk, heben: false })}</div>`; }
     const art = { minutenpuls: 'aus deinem Pulsverlauf', einheiten: 'geschätzt aus Trainings', 'einheiten+azm': 'geschätzt aus Trainings', azm: 'grob geschätzt', keine: 'keine Daten' }[r.genauigkeit];
     return kopf() + held('strain', d, 'Belastung', art) + `<div class="card"><div class="cap">Trainings</div>${ein.length ? ein.map(einheitZeile).join('') + (r.hfmax && ein.some(e => (einheitLast(e)?.wert ?? 1) < .05) ? `<p class="mut s">0,0 heißt: Dein Puls blieb fast immer unter ${de(r.ruhepuls + .3 * (r.hfmax - r.ruhepuls))} S/min. So leichte Bewegung zählt hier nicht als Belastung.</p>` : '') : `<p class="mut">Kein Training aufgezeichnet.</p>`}<button class="btn" data-seite="training" style="margin:12px 0 0">${icon('plus', 18)}Training eintragen</button></div>` + hinweise(r) + zonen + kurve + zeile('steps', d) + zeile('training', d)
       + `<h2>Belastung über Zeit</h2><div class="card"><div class="cap">Letzte 7 Tage zusammen</div><div class="row"><span class="val">${de(w7)}</span><span class="badge">${w28 ? de(w7 / w28 * 100) + ' % deiner üblichen Woche' : ''}</span></div><p class="mut s" style="margin-top:8px">Summe der Rohlast. Üblich ist die durchschnittliche Woche der letzten 28 Tage: ${de(w28)}. Das ist kein Verletzungsrisiko.</p></div>` + verlauf('strain') + verlauf('strain', 30, 'Belastung, 30 Tage') + monate('strain');
@@ -1106,7 +1102,7 @@ const ANSICHT = {
     const teil = k => { const z = s.teile[k], [i, n, g] = TEIL[k], m = M[TEIL_M[k]], x = g?.(d) ?? null, u = m && ueblich(TEIL_M[k], d); return `<div class="zeile">${icon(i, 22, '#ffffffa6', 1.5)}<span class="cap">${n}${z === null ? '' : `<br><span class="wirkung" style="color:${z >= .5 ? 'var(--warn)' : z <= -.5 ? 'var(--pos)' : 'var(--mut)'}">${z >= .5 ? 'erhöht den Stresswert' : z <= -.5 ? 'senkt den Stresswert' : 'wie üblich'}</span>`}</span><span class="v">${m && x !== null ? `${m.f(x)}<u>${m.e}</u>` : k === 'wachpuls' && w.length && z !== null ? `${de(Math.exp(mittel(w.map(y => y0(y, d)))))}<u>S/min</u>` : '–'}${u ? `<small>üblich ${m.f(u[0])}–${m.f(u[1])}</small>` : ''}</span></div>`; };
     return kopf(1) + `<div class="hero"><div class="tachobox">${tacho(v, 270)}<div><div class="big">${v === null ? '–' : de(v, 1)}</div><div class="cap">${v === null ? 'Stress' : `${stressWort(v)}er Stress`.replace('Mitteler', 'Mittlerer')}</div></div></div><p class="mut s" style="margin-top:12px">Skala 0 bis 3. Um 1,1 ist für dich normal.</p></div>`
       + (v === null ? `<div class="tip"><b>Noch kein Wert</b><p>Für den Vergleich braucht es HRV oder Tagespuls und mindestens 14 Tage aus den vier Wochen davor.</p></div>` : `<div class="tip"><b>${stressWort(v) === 'Hoch' ? 'Angespannter als üblich' : stressWort(v) === 'Mittel' ? 'Im normalen Rahmen' : 'Entspannter Tag'}</b><p>${stressText(d, s)}</p></div>`)
-      + (s.kurve?.length ? `<div class="card"><div class="cap">Stress über den Tag</div>${graf({ name: 'Stress', punkte: viertel(s.kurve, d), min: 0, max: 3, schritt: 1, fmt: x => de(x, 1), grenzen: GRENZEN_F.stress, c: stressFarbe })}<p class="mut s" style="margin-top:8px">Aus deinem genauen Puls. Lücken sind Zeiten mit Bewegung oder kurz danach: Dann steigt der Puls vom Laufen und sagt nichts über Stress.</p></div>
+      + (s.kurve?.length ? `<div class="card"><div class="cap">Stress über den Tag</div>${graf({ name: 'Stress', punkte: viertel(s.kurve, d), min: 0, max: 3, fest: true, heben: false, fmt: x => de(x, 1) })}<p class="mut s" style="margin-top:8px">Aus deinem genauen Puls. Lücken sind Zeiten mit Bewegung oder kurz danach: Dann steigt der Puls vom Laufen und sagt nichts über Stress.</p></div>
         <div class="card"><div class="cap">Ruhige Wachzeit nach Stufe</div>${[['Hoch', 2], ['Mittel', 1], ['Niedrig', 0]].map(([n, i]) => `<div class="st"><div class="row"><span>${n}</span><span class="num">${hm(stufen[i])}</span></div><div class="bahn"><i style="width:${mx ? stufen[i] / mx * 100 : 0}%;background:${GRENZEN_F.stress[i][1]}"></i></div></div>`).join('')}<p class="mut s" style="margin-top:10px">Zusammen ${hm(w.length * 5)} Std. ohne Bewegung und ohne Schlaf.</p></div>` : `<div class="tip"><b>Kein Verlauf über den Tag</b><p>${D.puls[d] ? 'Für den Vergleich fehlen noch genug Tage mit genauem Puls davor.' : 'Dafür braucht es den genauen Pulsverlauf aus dem Google-Export. Für diesen Tag ist keiner da.'}</p></div>`)
       + `<h2>Woraus der Wert entsteht<small>Verglichen mit deinen 28 Tagen davor</small></h2><div class="fac">${Object.keys(TEIL).map(teil).join('')}</div>` + (v !== null && fehlt.length ? hinweise({ wert: v, hinweise: [`Es fehlt: ${fehlt.map(k => TEIL[k][1]).join(', ')}. Der Rest zählt entsprechend mehr. Der Wert ist nur eingeschränkt vergleichbar.`] }) : '')
       + `<h2>Verlauf</h2>` + verlauf('stress') + verlauf('stress', 30, 'Stress, 30 Tage') + aufteilung('stress', d, 30)
@@ -1134,7 +1130,7 @@ const ANSICHT = {
     <div class="row sp" style="margin:16px 0 0"><div><div class="cap mut">Durchschnitt</div><div class="val" style="font-size:40px">${a === null ? '–' : m.f(a)} <small style="font-size:18px">${m.e}</small></div></div><div class="pill"><button data-ab="1" aria-label="Früher" style="padding:12px 8px">${icon('back', 18, '#fff', 2.4)}</button><span class="s" style="text-align:center">${kurz(plusTage(bis, 1 - n))} –<br>${kurz(bis)}</span><button data-ab="-1" aria-label="Später" style="padding:12px 8px"${trend.ab ? '' : ' disabled'}>${icon('next', 18, '#fff', 2.4)}</button></div></div>
     ${ch === null ? '<p class="mut s">Für einen Vergleich mit dem Zeitraum davor fehlen Daten.</p>' : `<span class="badge ${gut === null ? '' : gut ? 'up' : 'down'}">${pfeil(Math.sign(+ch.toFixed(1)), 'currentColor')} ${de(Math.abs(ch), 1)} % gegenüber davor (Ø ${m.f(b)})</span>`}
     ${ch === null ? '' : `<p style="margin:14px 0 0;font-size:16px;font-weight:500">Dein Durchschnitt liegt bei ${m.f(a)}${m.e ? ' ' + m.e : ''}. ${m.f(a) === m.f(b) ? 'Das ist genauso hoch wie im Zeitraum davor' : `Das ist ${a > b ? 'höher' : 'niedriger'} als im Zeitraum davor`} (${m.f(b)}${m.e ? ' ' + m.e : ''}).</p>`}
-    <div class="card" style="margin-top:14px"><div class="row sp"><span class="cap">${m.n}</span><span class="mut s">${ub ? `Üblich: <b class="num" style="color:#fff;font-size:15px">${m.f(ub[0])}–${m.f(ub[1])}</b> ${m.e}` : ''}</span></div>${zeichne(trend.m, bis, n)}${legende(trend.m, n)}<p class="mut s" style="margin-top:8px">${v.length} von ${n} Tagen mit Wert. Tippe ins Diagramm oder fahr mit der Maus darüber, um den Tag zu sehen.</p></div>${n > 8 ? aufteilung(trend.m, bis, n) : ''}`
+    <div class="card" style="margin-top:14px"><div class="row sp"><span class="cap">${m.n}</span><span class="mut s">${ub ? `Üblich: <b class="num" style="color:#fff;font-size:15px">${m.f(ub[0])}–${m.f(ub[1])}</b> ${m.e}` : ''}</span></div>${bild(trend.m, bis, n)}<p class="mut s" style="margin-top:8px">${v.length} von ${n} Tagen mit Wert. Tippe ins Diagramm oder fahr mit der Maus darüber, um den genauen Wert zu sehen.</p></div>${n > 8 ? aufteilung(trend.m, bis, n) : ''}`
       + `<h2>Woche und Monat im Vergleich</h2>` + vergleich() + `<h2>Dein Normalbereich<small>Letzte 28 Tage gegen die 28 Tage davor</small></h2>` + basislinien() + `<h2>Zusammenhänge<small>In deinen Daten. Sie zeigen, was zusammen auftritt, nicht was die Ursache ist.</small></h2>` + muster();
   },
   data() {
@@ -1167,13 +1163,13 @@ function tempoText(b) {
 }
 function bettzeiten() {
   const r = reihe('dauer', datum, 7).map(p => ({ ...p, a: Scores.minuten(D.tage[p.d]?.bettzeit), b: Scores.minuten(D.tage[p.d]?.aufwachen) })), k = r.filter(p => p.a !== null && p.b !== null); if (!k.length) return '';
-  const um = m => m >= 720 ? m - 1440 : m, y = lin(Math.min(...k.map(p => um(p.a))), Math.max(...k.map(p => p.b)), 30, 176), x = i => 26 + i * 50;
-  return `<div class="card"><div class="cap">Bett- und Aufwachzeiten</div><svg viewBox="0 0 352 232" width="100%" role="img" aria-label="Schlafzeiten der letzten 7 Nächte"><rect x="${x(6) - 21.5}" y="0" width="43" height="232" rx="7" fill="#ffffff1c"/>${[30, 103, 176].map(h => `<path d="M2 ${h}H350" stroke="#ffffff1f" stroke-dasharray="1 5"/>`).join('')}${r.map((p, i) => { const z = i === 6 ? '#fff' : '#ffffff8c'; return `<text x="${x(i)}" y="209" text-anchor="middle" font-size="12" fill="${z}">${wtag(p.d)}</text><text x="${x(i)}" y="224" text-anchor="middle" font-size="12.5" fill="${z}">${+p.d.slice(8)}</text>` + (p.a === null || p.b === null ? '' : `<rect x="${x(i) - 9}" y="${y(um(p.a))}" width="18" height="${y(p.b) - y(um(p.a))}" rx="1.5" fill="var(--sleep)"/><text x="${x(i)}" y="${y(um(p.a)) - 7}" text-anchor="middle" font-size="12.5" fill="var(--sleep)">${esc(D.tage[p.d].bettzeit)}</text><text x="${x(i)}" y="${y(p.b) + 15}" text-anchor="middle" font-size="12.5" fill="var(--sleep)">${esc(D.tage[p.d].aufwachen)}</text>`); }).join('')}</svg></div>`;
+  const um = m => m >= 720 ? m - 1440 : m, y = lin(Math.min(...k.map(p => um(p.a))), Math.max(...k.map(p => p.b)), 30, 176), x = i => 26 + i * 50, zeit = (f, w, ab) => { const l = r.map(p => ({ v: p.a === null || p.b === null ? null : w(p) })); return stuecke(l, x, y).map(t => `<path d="${linie(t)}" fill="none" stroke="${GRUEN}" stroke-opacity=".75" stroke-width="2" stroke-linejoin="round"/>`).join('') + l.map((p, i) => p.v === null ? '' : `<circle cx="${x(i)}" cy="${y(p.v)}" r="4" fill="#1d262b" stroke="${GRUEN}" stroke-width="2"/>${svgText(x(i), y(p.v) + ab, D.tage[r[i].d][f], 12.5, GRUEN, true)}`).join(''); };
+  return `<div class="card"><div class="cap">Bett- und Aufwachzeiten</div><svg viewBox="0 0 352 236" width="100%" role="img" aria-label="Schlafzeiten der letzten 7 Nächte"><rect x="${x(6) - 21.5}" y="0" width="43" height="236" rx="7" fill="#ffffff1c"/>${[30, 103, 176].map(h => `<path d="M2 ${h}H350" stroke="#ffffff1f" stroke-dasharray="1 5"/>`).join('')}${r.map((p, i) => { const z = i === 6 ? '#fff' : '#ffffff8c'; return `<path d="M${x(i)} 30V176" stroke="#ffffff14"/>` + svgText(x(i), 213, wtag(p.d), 12, z) + svgText(x(i), 228, +p.d.slice(8), 12.5, z); }).join('')}${zeit('bettzeit', p => um(p.a), -10) + zeit('aufwachen', p => p.b, 19)}</svg><p class="mut s" style="margin-top:8px">Obere Linie: Bettzeit. Untere Linie: Aufwachzeit.</p></div>`;
 }
 function monate(k) { // vom Beginn des sechsten Vormonats bis zum gewählten Tag
   let von = datum.slice(0, 8) + '01'; for (let i = 0; i < 5; i++) von = plusTage(von, -1).slice(0, 8) + '01'; const m = M[k], erste = Object.keys(E).sort().find(d => m.g(d) !== null); if (!erste || erste > datum) return '';
   if (erste > von) von = erste.slice(0, 8) + '01'; const n = Math.round((alsD(datum) - alsD(von)) / 864e5) + 1; if (n < 45) return '';
-  return `<div class="card"><button data-trend="${k}" class="row sp" style="width:100%;padding:4px 0" aria-label="${m.n} in Trends öffnen"><span class="cap">${m.n}, Monate${m.e && m.e !== '%' ? ` (${m.e})` : ''}</span>${icon('next', 18)}</button>${zeichne(k, datum, Math.max(101, n))}${legende(k, 200)}</div>`;
+  return `<div class="card"><button data-trend="${k}" class="row sp" style="width:100%;padding:4px 0" aria-label="${m.n} in Trends öffnen"><span class="cap">${m.n}, Monate${m.e && m.e !== '%' ? ` (${m.e})` : ''}</span>${icon('next', 18)}</button>${bild(k, datum, Math.max(101, n))}</div>`;
 }
 function vergleich() {
   const z = k => { const m = M[k], w = n => { const a = [0, 1].map(i => da(reihe(k, plusTage(letzter, -i * n), n))); return a.map(v => v.length ? m.f(mittel(v)) : '–'); }, [a, b] = w(7), [c, d] = w(30); return `<tr><td>${m.n}</td><td class="num">${a}</td><td class="mut">${b}</td><td class="num">${c}</td><td class="mut">${d}</td></tr>`; };
@@ -1192,7 +1188,7 @@ function muster() {
     const st = Math.abs(r), wort = st < .1 || st < 2 / Math.sqrt(p.length) ? 'kein klarer Zusammenhang' : `eher ${r > 0 ? 'höher' : 'niedriger'} (${st < .3 ? 'schwach' : st < .5 ? 'mittel' : 'stark'})`;
     return `<div class="card" style="padding:13px 16px"><div class="row sp"><span><b style="font-weight:600">${a}</b><br><span class="mut s">${b}: ${wort}</span></span><span class="num" style="text-align:right;font-size:18px;white-space:nowrap;flex:none">${r > 0 ? '+' : r < 0 ? '−' : ''}${de(Math.abs(r), 2)}<br><span class="mut" style="font-size:12.5px;font-weight:500">${p.length} Tage</span></span></div></div>`; }).join('');
   const w = [1, 2, 3, 4, 5, 6, 0].map(t => { const v = tage.filter(d => alsD(d).getUTCDay() === t).slice(-12).map(M.recovery.g).filter(x => x !== null); return { d: heute(), v: v.length ? mittel(v) : null, t: TAGE[t], lang: TAGE[t] + ` (${v.length} Tage)` }; });
-  return (l || '<p class="mut">Dafür braucht es mindestens 30 Tage.</p>') + (l ? '<p class="mut s" style="margin-bottom:12px">Die Zahl reicht von −1 bis +1. Bei 0 gibt es keinen Zusammenhang.</p>' : '') + `<div class="card"><div class="cap">Erholung nach Wochentag</div>${graf({ name: 'Ø Erholung', e: '%', stil: 'woche', heben: false, punkte: w, art: 'balken', c: recFarbe, min: 0, max: 100 })}</div>`;
+  return (l || '<p class="mut">Dafür braucht es mindestens 30 Tage.</p>') + (l ? '<p class="mut s" style="margin-bottom:12px">Die Zahl reicht von −1 bis +1. Bei 0 gibt es keinen Zusammenhang.</p>' : '') + `<div class="card"><div class="cap">Erholung nach Wochentag</div>${graf({ name: 'Ø Erholung', e: '%', heben: false, punkte: w, spanne: 5 })}</div>`;
 }
 
 // ---------- Anzeigen ----------
