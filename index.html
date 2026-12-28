@@ -71,6 +71,8 @@ table{width:100%;border-collapse:collapse;font-size:14px}th{font-weight:500;colo
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .jephase{margin:14px 0 8px}.jephase>*{display:grid;grid-template-columns:1fr 58px 58px;align-items:center;width:100%;padding:9px 8px;border-top:1px solid var(--line)}.jephase>.kopfz{border:0;padding-bottom:7px;font-size:13px;color:var(--mut)}.jephase>*>:not(:first-child){text-align:right}.jephase b{font-size:18px}.jephase i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:10px}.jephase .on{background:#ffffff1c;border-radius:8px}
 .nacht .graf{margin-left:0;margin-right:0}
+
+.plankarte{display:block;width:100%;text-align:left}.drei{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;text-align:center;margin:12px 0 4px}.drei b{display:block;font-size:27px;line-height:1.15;margin:0}.drei small{color:var(--mut);font-size:12.5px}.wirkung{text-transform:none;letter-spacing:0;font-weight:400;font-size:13px;color:var(--mut)}
 </style></head><body>
 <main id="app"><div id="view"></div><div id="fade"></div><nav id="nav" aria-label="Sections"></nav><input type="file" id="datei" multiple tabindex="-1" aria-label="Import file"></main>
 <script>
@@ -138,7 +140,7 @@ const ICONS={"home":"<path d=\"M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8\" /> <
 const Scores = (() => {
   const SCHLAF = {
     dauer_empfehlung: [[18, 8, 10], [64, 7, 9], [200, 7, 8]], mindestalter: 13,
-    dauer_null_unter_h: 3, dauer_lang_abzug_pro_h: 10, dauer_lang_minimum: 70,
+    dauer_null_unter_h: 3, dauer_lang_abzug_pro_h: 10, dauer_lang_minimum: 70, dauer_ueber_bedarf_h: 1,
     schuld_naechte: 7, schuld_min_naechte: 4, schuld_null_h: 2,
     regel_naechte: 7, regel_min_naechte: 5, regel_voll_min: 30, regel_null_min: 90,
     effizienz_voll: 85, effizienz_null: 74, effizienz_null_18_25: 64,
@@ -207,17 +209,18 @@ const Scores = (() => {
   };
 
   // ---------- Sleep Score ----------
-  function sleepScore(tag, alter, vorher = []) {
+  function sleepScore(tag, alter, vorher = [], bedarf = null) { // bedarf: Ergebnis von schlafbedarf()
     const p = SCHLAF, hinweise = [], teile = leere(p.gewichte), leer = nullen(p.gewichte);
     const h = zahl(tag.schlaf_h, 0, 24);
     alter = zahl(alter, 0, 120);
     if (alter === null || alter < p.mindestalter) return ergebnis(null, teile, leer, ['Alter fehlt oder unter 13: kein Score']);
     if (h === null) return ergebnis(null, teile, leer, ['Schlafdauer fehlt: kein Score']);
-    const [unten, oben] = empfehlung(alter);
-    teile.dauer = h <= oben ? linear(h, unten - p.dauer_null_unter_h, unten)
+    let [unten, oben] = empfehlung(alter); const voll = bedarf ? bedarf.bedarf_h : unten; if (bedarf) oben = Math.max(oben, voll + p.dauer_ueber_bedarf_h);
+    teile.dauer = h <= oben ? linear(h, unten - p.dauer_null_unter_h, voll)
       : Math.max(p.dauer_lang_minimum, 100 - p.dauer_lang_abzug_pro_h * (h - oben));
     const alt = vorher.slice(-p.schuld_naechte).map(n => zahl(n?.schlaf_h, 0, 24)).filter(x => x !== null);
-    if (alt.length >= p.schuld_min_naechte) teile.schlafschuld = linear(mittel(alt.map(s => Math.max(0, unten - s))), p.schuld_null_h, 0);
+    if (bedarf) { if (bedarf.bilanz_h !== null) teile.schlafschuld = linear(Math.max(0, -bedarf.bilanz_h / bedarf.naechte), p.schuld_null_h, 0); }
+    else if (alt.length >= p.schuld_min_naechte) teile.schlafschuld = linear(mittel(alt.map(s => Math.max(0, unten - s))), p.schuld_null_h, 0);
     const bett = minuten(tag.bettzeit), auf = minuten(tag.aufwachen);
     if (bett !== null && auf !== null) {
       const paare = [...vorher.slice(-(p.regel_naechte - 1)).map(n => [minuten(n?.bettzeit), minuten(n?.aufwachen)]), [bett, auf]]
@@ -238,6 +241,23 @@ const Scores = (() => {
     const deckel = teile.dauer + p.deckel_ueber_dauer;
     if (wert > deckel) { hinweise.push('Score wegen kurzer Schlafdauer gedeckelt'); wert = deckel; }
     return ergebnis(wert, teile, gew, hinweise);
+  }
+
+  // ---------- Schlafbedarf, Bilanz und Zeiten (Original: algorithmen/schlafbedarf.py, Quellen in doku_schlafbedarf.md) ----------
+  const BEDARF = { basis: [[25, 8.5], [64, 8], [200, 7.5]], max_h: 10, strain_ab: 8, strain_voll: 21, strain_max_h: .5, naechte: 7, min_naechte: 4, gewicht_schritt: .1, ueberschuss_anteil: .5, abbau: .2, schuld_max_h: 1, ueberschuss_max_h: .5,
+    wach_tage: 28, wach_min_naechte: 10, wach_ersatz_min: 10, wach_max_min: 60, einschlafen_min: 15 };
+  // stunden(d), strain(d): Wert eines Tages oder null. Für die Nacht zu d zählt der Strain des Vortags. ziel: eigener Grundbedarf
+  function schlafbedarf(stunden, strain, d, alter, ziel) {
+    const p = BEDARF, a0 = alter(d); if (a0 === null || a0 < SCHLAF.mindestalter) return null;
+    const grund = a => ziel ? klemm(ziel, empfehlung(a)[0], p.max_h) : p.basis.find(x => a <= x[0])[1], last = x => { const s = strain(plusTage(x, -1)) ?? null; return s === null ? 0 : p.strain_max_h * klemm((s - p.strain_ab) / (p.strain_voll - p.strain_ab), 0, 1); };
+    const naechte = []; for (let i = 1; i <= p.naechte; i++) { const x = plusTage(d, -i), h = stunden(x), a = alter(x); if (h !== null && a >= SCHLAF.mindestalter) naechte.push({ d: x, i, h, soll: grund(a) + last(x), diff: h - grund(a) - last(x) }); }
+    let bilanz = null, k = 0; if (naechte.length >= p.min_naechte) { bilanz = summe(naechte.map(n => n.diff)); k = klemm(-p.abbau * summe(naechte.map(n => (1 - p.gewicht_schritt * (n.i - 1)) * (n.diff > 0 ? n.diff * p.ueberschuss_anteil : n.diff))), -p.ueberschuss_max_h, p.schuld_max_h); }
+    const g = grund(a0), l = last(d), bedarf = klemm(g + l + k, empfehlung(a0)[0], p.max_h); return { bedarf_h: bedarf, basis_h: g, strain_h: l, bilanz_zuschlag_h: bedarf - g - l, bilanz_h: bilanz, naechte: naechte.length, liste: naechte.reverse() };
+  }
+  const bettzeiten = (auf, bedarf_h, wach, einschlafen = BEDARF.einschlafen_min) => { const s = auf - bedarf_h * 60 - wach; return { schlafen: mod(s, 1440), bett: mod(s - einschlafen, 1440) }; };
+  function wachliegen(tage, d) { // übliches Wachliegen in den 28 Nächten bis d, in Minuten
+    const p = BEDARF, w = []; for (let i = 0; i < p.wach_tage; i++) { const t = tage[plusTage(d, -i)], a = minuten(t?.bettzeit), b = minuten(t?.aufwachen), h = zahl(t?.schlaf_h, 0, 24); if (a === null || b === null || h === null) continue; const x = mod(b - a, 1440) - h * 60; if (x >= 0) w.push(x); }
+    return w.length >= p.wach_min_naechte ? Math.min(p.wach_max_min, median(w)) : p.wach_ersatz_min;
   }
 
   // ---------- Recovery (Vergleich mit den eigenen letzten 28 Tagen) ----------
@@ -379,6 +399,8 @@ const Scores = (() => {
     return l;
   }
   const plusTage = (d, n) => { const t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); };
+  // Bedarf der Nacht, aus der man an Tag d aufwacht; geht auch für den Tag nach dem letzten
+  const bedarfAm = (tage, werte, profil, d) => schlafbedarf(x => zahl(tage[x]?.schlaf_h, 0, 24), x => werte[x]?.strain.wert ?? null, d, x => profil.geburtsdatum ? alterAm(profil.geburtsdatum, x) : null, profil.schlafziel);
   /* tage: {datum: Felder}, einheiten: Liste mit datum, puls: {datum: {hf:[1440], bewegung:[1440]|null}}.
      Jeder Tag sieht nur sich und frühere Tage; einzige Ausnahme ist die HFmax, wie in Python. */
   function alleTage({ tage, einheiten = [], puls = {}, profil }) {
@@ -388,8 +410,6 @@ const Scores = (() => {
     const ruheTage = Object.keys(ruhe), out = {};
     for (const d of [...new Set([...Object.keys(tage), ...Object.keys(jeTag), ...Object.keys(puls)])].sort()) {
       const z = tage[d] || {}, alter = profil.geburtsdatum ? alterAm(profil.geburtsdatum, d) : null;
-      const vorher = []; for (let i = 28; i > 0; i--) vorher.push(tage[plusTage(d, -i)] || {});
-      const schlaf = sleepScore(z, alter, vorher), rec = recovery(schlaf.wert, z, alter, vorher);
       let strain;
       if (alter === null && !profil.hfmax) strain = { wert: null, rohlast: null, genauigkeit: 'keine', hinweise: ['Geburtsdatum fehlt: kein Wert'] };
       else {
@@ -414,8 +434,11 @@ const Scores = (() => {
         strain.hinweise.push(...ah, ...(rh ? [rh] : []), ...hh);
         Object.assign(strain, { ruhepuls: r, hfmax });
       }
-      out[d] = { schlaf, recovery: rec, strain, alter };
+      out[d] = { strain, alter };
     }
+    // Schlaf danach, denn der Bedarf einer Nacht braucht den Strain des Vortags
+    for (const d in out) { const z = tage[d] || {}, alter = out[d].alter, vorher = []; for (let i = 28; i > 0; i--) vorher.push(tage[plusTage(d, -i)] || {});
+      const bedarf = bedarfAm(tage, out, profil, d), schlaf = sleepScore(z, alter, vorher, bedarf); Object.assign(out[d], { bedarf, schlaf, recovery: recovery(schlaf.wert, z, alter, vorher) }); }
     return out;
   }
   // ---------- Stress und biologisches Alter (Original: algorithmen/stress_alter.py, Quellen in doku_stress_alter.md) ----------
@@ -469,7 +492,7 @@ const Scores = (() => {
     const s = summe(da), andere = [...da.map(v => s - v), s / 2, s], gleich = Object.keys(jahre).filter(k => jahre[k] !== null && jahreKurz[k] !== null);
     return { alter: echt + s, echt, von: echt + Math.min(...andere), bis: echt + Math.max(...andere), jahre, jahreKurz, werte, werteKurz, tempo: gleich.length >= 4 ? klemm(1 + summe(gleich.map(k => jahreKurz[k] - jahre[k])) / .5, -1, 3) : null };
   }
-  return { STRESS, ALTER, stressTage, biologischesAlter, SCHLAF, RECOVERY, sleepScore, recovery, strainTag, lastEinheit, einheitPuls, stauche, reserve, bestimmeHfmax, alleTage, alterAm, empfehlung, basis, plusTage, minuten, zahl, mittel, sd, median, rund1 };
+  return { BEDARF, bedarfAm, bettzeiten, wachliegen, STRESS, ALTER, stressTage, biologischesAlter, SCHLAF, RECOVERY, sleepScore, recovery, strainTag, lastEinheit, einheitPuls, stauche, reserve, bestimmeHfmax, alleTage, alterAm, empfehlung, basis, plusTage, minuten, zahl, mittel, sd, median, rund1 };
 })();
 if (typeof module !== 'undefined') module.exports = Scores;
 
@@ -1044,14 +1067,17 @@ const Google = (() => {
 // ==== app.js
 // Zustand, Bereiche und Bedienung.
 const store = new Store();
-let D = { tage: {}, herkunft: {}, einheiten: [], puls: {} }, E = {}, ST = {}, BIO = new Map(), datum = heute(), seite = 'home', letzter = null, arbeit = '', trend = { m: 'recovery', z: 30, ab: 0 }, bereit = false, formTag = null, loeschen = false;
+let D = { tage: {}, herkunft: {}, einheiten: [], puls: {} }, E = {}, ST = {}, BIO = new Map(), PLAN = new Map(), datum = heute(), seite = 'home', letzter = null, arbeit = '', trend = { m: 'recovery', z: 30, ab: 0 }, bereit = false, formTag = null, loeschen = false;
 let SEITEN; woerter(() => { SEITEN = { home: ['home', 'Home'], sleep: ['moon', LL('Schlaf', 'Sleep')], recovery: ['heart', LL('Erholung', 'Recovery')], strain: ['flame', LL('Belastung', 'Strain')], trends: ['gauge', 'Trends'] }; });
 
 function rechne() {
-  D = store.lies(); E = Scores.alleTage({ ...D, profil: store.profil }); ST = Scores.stressTage(D.tage, D.puls); BIO = new Map(); for (const k in GRAF) delete GRAF[k];
+  D = store.lies(); E = Scores.alleTage({ ...D, profil: store.profil }); ST = Scores.stressTage(D.tage, D.puls); BIO = new Map(); PLAN = new Map(); for (const k in GRAF) delete GRAF[k];
   letzter = Object.keys(E).filter(d => ['schlaf', 'recovery', 'strain'].some(k => E[d][k].wert !== null) || Object.keys(D.tage[d] || {}).length).sort().at(-1) || null;
 }
 const bio = d => { if (!BIO.has(d)) BIO.set(d, Scores.biologischesAlter(D.tage, d, store.profil.geburtsdatum)); return BIO.get(d); };
+// Bedarf der Nacht, die auf Tag d folgt; bilanz_h darin umfasst die 7 Nächte bis einschließlich d
+const plan = d => { if (!PLAN.has(d)) PLAN.set(d, Scores.bedarfAm(D.tage, E, store.profil, plusTage(d, 1))); return PLAN.get(d); };
+const mitVorzeichen = h => { const t = hm(Math.abs(h) * 60); return t === '0:00' ? t : (h < 0 ? '−' : '+') + t; };
 // ---------- Metriken: ein Zugriff für alle Listen und Diagramme ----------
 const roh = f => d => D.tage[d]?.[f] ?? null, score = k => d => E[d]?.[k].wert ?? null;
 const effizienz = d => { const t = D.tage[d], a = Scores.minuten(t?.bettzeit), b = Scores.minuten(t?.aufwachen); if (a === null || b === null || !t.schlaf_h) return null; const f = ((b - a + 1440) % 1440) / 60; return f && t.schlaf_h <= f * 1.02 ? Math.min(100, t.schlaf_h / f * 100) : null; };
@@ -1065,6 +1091,8 @@ let M; woerter(() => { M = {
   hrv: { n: 'HRV', lang: LL('Herzratenvariabilität', 'Heart rate variability'), i: 'hrv', g: roh('hrv'), e: 'ms', c: 'var(--rec-data)', gut: 1 },
   rhr: { n: LL('Ruhepuls', 'Resting heart rate'), i: 'rhr', g: roh('ruhepuls'), e: LL('S/min', 'bpm'), c: 'var(--rec-data)', gut: -1 },
   dauer: { n: LL('Schlafdauer', 'Sleep duration'), i: 'clock', g: roh('schlaf_h'), e: LL('Std.', 'h'), f: std, spanne: .25, c: 'var(--sleep)' },
+  bedarf: { n: LL('Schlafbedarf', 'Sleep need'), i: 'moon', g: d => E[d]?.bedarf && D.tage[d]?.schlaf_h ? E[d].bedarf.bedarf_h : null, e: LL('Std.', 'h'), f: std, spanne: .25, c: 'var(--sleep)' },
+  bilanz: { n: LL('Schlafbilanz', 'Sleep balance'), lang: LL('Schlafbilanz, 7 Nächte', 'Sleep balance, 7 nights'), i: 'gauge', g: d => D.tage[d]?.schlaf_h ? plan(d)?.bilanz_h ?? null : null, e: LL('Std.', 'h'), f: mitVorzeichen, spanne: 1, c: 'var(--sleep)', gut: 1, umNull: true },
   effizienz: { n: LL('Schlafeffizienz', 'Sleep efficiency'), i: 'efficiency', g: effizienz, e: '%', c: 'var(--sleep)', gut: 1 },
   tief: { n: LL('Tiefschlaf', 'Deep sleep'), i: 'moon', g: roh('tiefschlaf_min'), e: LL('Std.', 'h'), f: hm, c: 'var(--deep)' },
   rem: { n: LL('REM-Schlaf', 'REM sleep'), i: 'moon', g: roh('rem_min'), e: LL('Std.', 'h'), f: hm, c: 'var(--rem)' },
@@ -1089,11 +1117,11 @@ const zeile = (k, d) => { const m = M[k], v = m.g(d); if (v === null) return '';
 const ringWert = (k, d) => { const v = M[k].g(d); return v === null ? '–' : k === 'strain' ? de(v, 1) : `${de(v)}<small>%</small>`; };
 const anteil = (k, d) => { const v = M[k].g(d); return v === null ? null : v / (k === 'strain' ? 21 : 100); };
 const farbe = (k, d) => k === 'recovery' ? recFarbe(M.recovery.g(d) ?? 0) : M[k].c;
-let TXT; woerter(() => { TXT = LL({ schlafschuld: 'Schlafschuld', regelmaessigkeit: 'Regelmäßigkeit', effizienz: 'Effizienz', phasen: 'Schlafphasen', dauer: 'Schlafdauer', hrv: 'HRV', ruhepuls: 'Ruhepuls', schlaf: 'Schlaf', atemfrequenz: 'Atemfrequenz', hauttemperatur: 'Hauttemperatur' }, { schlafschuld: 'sleep debt', regelmaessigkeit: 'consistency', effizienz: 'efficiency', phasen: 'sleep stages', dauer: 'sleep duration', hrv: 'HRV', ruhepuls: 'resting heart rate', schlaf: 'sleep', atemfrequenz: 'respiratory rate', hauttemperatur: 'skin temperature' }); });
+let TXT; woerter(() => { TXT = LL({ schlafschuld: 'Schlafbilanz', regelmaessigkeit: 'Regelmäßigkeit', effizienz: 'Effizienz', phasen: 'Schlafphasen', dauer: 'Schlafdauer', hrv: 'HRV', ruhepuls: 'Ruhepuls', schlaf: 'Schlaf', atemfrequenz: 'Atemfrequenz', hauttemperatur: 'Hauttemperatur' }, { schlafschuld: 'sleep balance', regelmaessigkeit: 'consistency', effizienz: 'efficiency', phasen: 'sleep stages', dauer: 'sleep duration', hrv: 'HRV', ruhepuls: 'resting heart rate', schlaf: 'sleep', atemfrequenz: 'respiratory rate', hauttemperatur: 'skin temperature' }); });
 const hinweise = r => { if (!r.hinweise.length) return ''; const offen = r.wert === null, eng = r.eng || r.hinweise.some(h => /Fehlt und|Weniger als|nur |ohne |zu niedrig/.test(h));
   return `<details class="hinweis"${offen ? ' open' : ''}><summary>${icon('info', 18)}${offen ? LL('Kein Wert möglich', 'No value possible') : eng ? LL('Eingeschränkte Berechnung', 'Limited calculation') : LL('Hinweise zur Berechnung', 'Notes on the calculation')}</summary><ul>${r.hinweise.map(h => `<li>${esc(hinweisText(h).replace(/schlafschuld|regelmaessigkeit|effizienz|phasen|dauer|ruhepuls|hrv(?=,|$)|\bschlaf\b|atemfrequenz|hauttemperatur/g, w => TXT[w]))}</li>`).join('')}</ul></details>`; };
 const kopf = zurueck => { const h = heute(), t = datum === h ? LL('Heute', 'Today') : datum === plusTage(h, -1) ? LL('Gestern', 'Yesterday') : `${wtag(datum)}, ${kurz(datum)}`;
-  return `<header class="kopf">${zurueck ? `<button data-seite="home" aria-label="${LL(`Zurück`, `Back`)}">${icon('back', 25, '#fff', 2.2)}</button>` : `<button data-eintrag aria-label="${LL(`Tag eintragen`, `Add a day`)}">${icon('plus', 24, '#fff', 2)}</button>`}<div class="pill"><button data-tag="-1" aria-label="${LL(`Vorheriger Tag`, `Previous day`)}">${icon('back', 19, '#fff', 2.4)}</button><button class="cap" data-tag="0" aria-label="${LL(`Zum letzten Tag mit Daten`, `Go to the latest day with data`)}">${t}</button><button data-tag="1" aria-label="${LL(`Nächster Tag`, `Next day`)}"${datum >= h ? ' disabled' : ''}>${icon('next', 19, '#fff', 2.4)}</button></div><button data-seite="data" aria-label="${LL(`Profil und Einstellungen`, `Profile and settings`)}">${icon('gear', 24, '#fff', 1.8)}</button></header>`; };
+  return `<header class="kopf">${zurueck ? `<button data-seite="${zurueck === 1 ? 'home' : zurueck}" aria-label="${LL(`Zurück`, `Back`)}">${icon('back', 25, '#fff', 2.2)}</button>` : `<button data-eintrag aria-label="${LL(`Tag eintragen`, `Add a day`)}">${icon('plus', 24, '#fff', 2)}</button>`}<div class="pill"><button data-tag="-1" aria-label="${LL(`Vorheriger Tag`, `Previous day`)}">${icon('back', 19, '#fff', 2.4)}</button><button class="cap" data-tag="0" aria-label="${LL(`Zum letzten Tag mit Daten`, `Go to the latest day with data`)}">${t}</button><button data-tag="1" aria-label="${LL(`Nächster Tag`, `Next day`)}"${datum >= h ? ' disabled' : ''}>${icon('next', 19, '#fff', 2.4)}</button></div><button data-seite="data" aria-label="${LL(`Profil und Einstellungen`, `Profile and settings`)}">${icon('gear', 24, '#fff', 1.8)}</button></header>`; };
 const held = (k, d, titel, sub = '') => `<div class="hero">${ring(232, 12, anteil(k, d), farbe(k, d), `<div class="big">${ringWert(k, d)}</div><div class="cap">${titel}</div><div class="mut s" style="margin-top:6px">${sub}</div>`, 150)}</div>`;
 const keinTag = () => `<div class="tip"><b>${LL(`Für diesen Tag gibt es keine Daten`, `There is no data for this day`)}</b><p>${letzter ? LL(`Der letzte Tag mit Daten ist ${wtag(letzter)}, der ${kurz(letzter)}.`, `The latest day with data is ${wtag(letzter)}, ${kurz(letzter)}.`) : ''}</p></div>${letzter ? `<button class="btn" data-tag="0">${LL(`Zum letzten Tag`, `Go to the latest day`)}</button>` : ''}<button class="btn haupt" data-eintrag>${LL(`Tag eintragen`, `Add a day`)}</button>`;
 // ---------- Verläufe: Sleep Score immer als Striche je Abschnitt, alles andere immer als grüne Linie ----------
@@ -1137,12 +1165,33 @@ const einheitZeile = e => { const l = einheitLast(e), dauer = e.dauer_min ? hm(e
 const tagEinheiten = d => D.einheiten.filter(e => e.datum === d);
 
 function einordnung(d) {
-  const r = M.recovery.g(d), t = [], h = M.hrv.g(d), hb = ueblich('hrv', d), p = M.rhr.g(d), pb = ueblich('rhr', d), s = M.dauer.g(d), alter = E[d]?.alter;
-  if (s !== null && alter !== null) { const [u, o] = Scores.empfehlung(alter); t.push(LL(`Du hast ${std(s)} Stunden geschlafen, ${s < u ? `das sind ${hm((u - s) * 60)} weniger als die empfohlenen ${u} bis ${o} Stunden` : s > o ? `mehr als die empfohlenen ${u} bis ${o} Stunden` : `das liegt in der Empfehlung von ${u} bis ${o} Stunden`}.`, `You slept ${std(s)} hours, ${s < u ? `${hm((u - s) * 60)} less than the recommended ${u} to ${o} hours` : s > o ? `more than the recommended ${u} to ${o} hours` : `within the recommended ${u} to ${o} hours`}.`)); }
+  const r = M.recovery.g(d), t = [], h = M.hrv.g(d), hb = ueblich('hrv', d), p = M.rhr.g(d), pb = ueblich('rhr', d), s = M.dauer.g(d);
+  if (s !== null && E[d]?.bedarf) { const b = E[d].bedarf.bedarf_h, x = Math.round((s - b) * 60), n = std(b); t.push(Math.abs(x) <= 10 ? LL(`Du hast ${std(s)} Stunden geschlafen und damit deinen Bedarf von ${n} getroffen.`, `You slept ${std(s)} hours and met your need of ${n}.`) : LL(`Du hast ${std(s)} Stunden geschlafen, ${hm(Math.abs(x))} ${x < 0 ? 'weniger' : 'mehr'} als deinen Bedarf von ${n}.`, `You slept ${std(s)} hours, ${hm(Math.abs(x))} ${x < 0 ? 'less' : 'more'} than your need of ${n}.`)); }
   const lage = (v, b) => v < b[0] ? LL('niedriger als bei dir üblich', 'lower than usual for you') : v > b[1] ? LL('höher als bei dir üblich', 'higher than usual for you') : LL('im üblichen Bereich', 'in your usual range');
   if (h !== null && hb && p !== null && pb) { const a = lage(h, hb), b = lage(p, pb); t.push(a === b ? LL(`HRV und Ruhepuls sind beide ${a}.`, `Your HRV and resting heart rate are both ${a}.`) : LL(`Deine HRV ist ${a}, dein Ruhepuls ${b}.`, `Your HRV is ${a}, your resting heart rate is ${b}.`)); }
   const titel = r === null ? LL('Noch keine Erholung berechnet', 'No recovery calculated yet') : r >= 67 ? LL('Hohe Erholung', 'High recovery') : r >= 34 ? LL('Mittlere Erholung', 'Medium recovery') : LL('Niedrige Erholung', 'Low recovery');
   return `<div class="tip"><b>${titel}</b><p>${t.join(' ') || LL('Für eine Einordnung fehlen Schlaf- oder Herzwerte.', 'Sleep or heart values are missing for an assessment.')}</p></div>`;
+}
+// ---------- Schlafbedarf und Schlafenszeit ----------
+const uhrzeit = m => hm(Math.round(((m % 1440) + 1440) % 1440) % 1440), nachtName = d => d === heute() ? LL('Heute Nacht', 'Tonight') : LL(`Nacht auf ${wtag(plusTage(d, 1))}, ${kurz(plusTage(d, 1))}`, `Night to ${wtag(plusTage(d, 1))}, ${kurz(plusTage(d, 1))}`);
+const abMittag = m => m < 720 ? m + 1440 : m; // macht Uhrzeiten um Mitternacht vergleichbar
+function gewohnt(d, feld) { // Median der letzten 14 Nächte, in Minuten
+  const w = []; for (let i = 0; i < 14; i++) { const m = Scores.minuten(D.tage[plusTage(d, -i)]?.[feld]); if (m !== null) w.push(feld === 'bettzeit' ? abMittag(m) : m); } return w.length >= 4 ? Scores.median(w) : null;
+}
+function schlafzeiten(d) { // eingestellte Aufwachzeit, sonst die übliche
+  const b = plan(d); if (!b) return null; const fest = Scores.minuten(store.profil.weckzeit), ueblichAuf = gewohnt(d, 'aufwachen'), auf = fest ?? (ueblichAuf === null ? 420 : Math.round(ueblichAuf / 5) * 5), wach = Scores.wachliegen(D.tage, d), ein = store.profil.einschlafdauer ?? Scores.BEDARF.einschlafen_min;
+  return { auf, fest: fest !== null, wach, ein, ...Scores.bettzeiten(auf, b.bedarf_h, wach, ein), sonst: gewohnt(d, 'bettzeit') };
+}
+function planKarte(d) {
+  const b = plan(d), z = schlafzeiten(d); if (!b) return '';
+  return `<button class="card plankarte" data-seite="plan"><span class="row sp"><span class="cap">${nachtName(d)}</span>${icon('next', 18)}</span><span class="drei"><span><b class="num">${std(b.bedarf_h)}</b><small>${LL('Std. Bedarf', 'h sleep need')}</small></span><span><b class="num">${uhrzeit(z.bett)}</b><small>${LL('ins Bett', 'go to bed')}</small></span><span><b class="num">${b.bilanz_h === null ? '–' : mitVorzeichen(b.bilanz_h)}</b><small>${LL('Bilanz, 7 Nächte', 'balance, 7 nights')}</small></span></span></button>`;
+}
+function zeitenTeil(d) {
+  const z = schlafzeiten(d), b = plan(d), frueher = z.sonst === null ? 0 : z.sonst - abMittag(z.schlafen), ges = z.ein + z.wach + b.bedarf_h * 60;
+  return `<div class="drei"><span><b class="num">${uhrzeit(z.bett)}</b><small>${LL('ins Bett', 'go to bed')}</small></span><span><b class="num">${uhrzeit(z.schlafen)}</b><small>${LL('einschlafen', 'fall asleep')}</small></span><span><b class="num">${uhrzeit(z.auf)}</b><small>${LL('aufwachen', 'wake up')}</small></span></div>
+    <div class="split" aria-hidden="true"><i style="flex:${z.ein};background:var(--light)"></i><i style="flex:${ges - z.ein};background:var(--deep)"></i></div>
+    <p class="mut s">${LL(`Dazwischen liegen ${std(b.bedarf_h)} Std. Schlaf und ${de(z.wach)} Minuten Wachliegen, wie bei dir üblich.`, `In between are ${std(b.bedarf_h)} h of sleep and ${de(z.wach)} minutes awake, as usual for you.`)}${z.fest ? '' : ' ' + LL('Die Aufwachzeit ist deine übliche. Stell sie oben passend ein.', 'The wake time is your usual one. Set it above to suit you.')}</p>`
+    + (frueher >= 45 ? `<p class="s" style="margin-top:8px">${LL(`Das ist ${hm(frueher)} Std. früher als sonst. Wenn das zu viel auf einmal ist, geh jeden Abend 15 bis 30 Minuten früher ins Bett.`, `That is ${hm(frueher)} h earlier than usual. If that is too much at once, go to bed 15 to 30 minutes earlier each night.`)}</p>` : '');
 }
 // ---------- Stress und biologisches Alter ----------
 const JAHRE = v => `${de(Math.abs(v), 1)} ${Math.abs(v).toFixed(1) === '1.0' ? LL('Jahr', 'year') : LL('Jahre', 'years')}`;
@@ -1244,21 +1293,34 @@ const ANSICHT = {
     const kasten = Google.moeglich() && Google.verbunden() ? `<button class="alt" data-google="holen">${icon('heart', 21)}<span class="grow"><b>${LL(`Neue Daten von Google holen`, `Get new data from Google`)}</b>${LL(`Letzter Tag: `, `Latest day: `)}${letzter ? kurz(letzter) : LL('noch keiner', 'none yet')}</span>${icon('next', 19)}</button>` : alt > 1 ? `<button class="alt" data-eintrag>${icon('pencil', 21)}<span class="grow"><b>${LL(`Letzte Daten: `, `Latest data: `)}${kurz(letzter)}</b>${LL(`Neue Tage eintragen oder eine Datei importieren`, `Add new days or import a file`)}</span>${icon('next', 19)}</button>` : '';
     if (!E[d]) return kopf() + kasten + keinTag();
     return kopf() + `<div class="wort">PULS</div><div class="ringe">${[['sleep', LL('Schlaf', 'Sleep')], ['recovery', LL('Erholung', 'Recovery')], ['strain', LL('Belastung', 'Strain')]].map(([k, n]) => `<button data-seite="${k}">${ring(96, 5.5, anteil(k, d), farbe(k, d), `<span class="rv">${ringWert(k, d)}</span>`)}<span class="cap">${n}</span></button>`).join('')}</div>`
-      + kasten + einordnung(d) + kacheln(d) + `<h2>${LL(`Werte des Tages<small>Kleine Zahl: dein Schnitt der 28 Tage davor`, `Daily numbers<small>Small number: your average of the 28 days before`)}</small></h2>` + ['hrv', 'rhr', 'dauer', 'atem', 'spo2', 'temp', 'steps', 'kalorien', 'vo2'].map(k => zeile(k, d)).join('')
+      + kasten + einordnung(d) + planKarte(d) + kacheln(d) + `<h2>${LL(`Werte des Tages<small>Kleine Zahl: dein Schnitt der 28 Tage davor`, `Daily numbers<small>Small number: your average of the 28 days before`)}</small></h2>` + ['hrv', 'rhr', 'dauer', 'atem', 'spo2', 'temp', 'steps', 'kalorien', 'vo2'].map(k => zeile(k, d)).join('')
       + (ein.length ? `<div class="card" style="margin-top:14px"><div class="cap">${LL(`Trainings`, `Workouts`)}</div>${ein.map(einheitZeile).join('')}</div>` : t?.training_min === 0 ? `<p class="mut s">${LL('Kein Training an diesem Tag.', 'No workout on this day.')}</p>` : '')
       + `<h2>${LL(`Letzte 7 Tage`, `Last 7 days`)}</h2>` + verlauf('recovery');
   },
   sleep() {
     const d = datum, t = D.tage[d], r = E[d]?.schlaf; if (!t?.schlaf_h) return kopf() + keinTag();
-    const [u, o] = r.wert === null ? [null] : Scores.empfehlung(E[d].alter), w = r.teilwerte, bett = Scores.minuten(t.bettzeit), auf = Scores.minuten(t.aufwachen), fenster = bett !== null && auf !== null ? (auf - bett + 1440) % 1440 : null, min = t.schlaf_h * 60;
+    const w = r.teilwerte, bett = Scores.minuten(t.bettzeit), auf = Scores.minuten(t.aufwachen), fenster = bett !== null && auf !== null ? (auf - bett + 1440) % 1440 : null, min = t.schlaf_h * 60;
     const f = (i, n, p, v) => `<div class="zeile">${icon(i, 22, '#ffffffa6', 1.5)}<span class="cap">${n}</span>${p === null ? '' : segs(p)}<span class="v">${p === null ? '–' : de(p)}<small>${v}</small></span></div>`;
-    const alt = Array.from({ length: 7 }, (_, i) => D.tage[plusTage(d, i - 7)]?.schlaf_h).filter(Boolean), schuld = u && alt.length >= 4 ? mittel(alt.map(s => Math.max(0, u - s))) : null;
+    const bed = E[d].bedarf;
     const wach = fenster !== null && fenster > min ? fenster - min : null, ph = t.tiefschlaf_min !== undefined && t.rem_min !== undefined ? [[LL('Tiefschlaf', 'Deep sleep'), t.tiefschlaf_min, 'var(--deep)'], ['REM', t.rem_min, 'var(--rem)'], [LL('Leichtschlaf', 'Light sleep'), Math.max(0, min - t.tiefschlaf_min - t.rem_min), 'var(--light)'], ...(wach === null ? [] : [[LL('Wach', 'Awake'), wach, 'var(--awake)']])] : [], ges = ph.reduce((a, p) => a + p[1], 0);
     let archi = ''; if (t.phasen && fenster) { const y = { W: 12, R: 44, L: 76, T: 108 }, c = { W: 'var(--awake)', R: 'var(--rem)', L: 'var(--light)', T: 'var(--deep)' }, x = lin(0, fenster, 44, 346); archi = `<div class="card"><div class="cap">${LL(`Schlafarchitektur`, `Sleep architecture`)}</div><svg viewBox="0 0 352 160" width="100%" role="img" aria-label="${LL(`Phasen über die Nacht`, `Stages through the night`)}">${Object.entries({ W: LL('Wach', 'Awake'), R: 'REM', L: LL('Leicht', 'Light'), T: LL('Tief', 'Deep') }).map(([k, n]) => `<text class="ax" x="0" y="${y[k] + 15}">${n}</text><path d="M44 ${y[k] + 11}H346" stroke="#ffffff14"/>`).join('')}${t.phasen.split(' ').map(p => { const [a, l] = p.slice(1).split(':').map(Number); return `<rect x="${x(a)}" y="${y[p[0]]}" width="${Math.max(1.2, x(a + l) - x(a))}" height="22" rx="2" fill="${c[p[0]]}"/>`; }).join('')}<text class="ax" x="44" y="154">${esc(t.bettzeit)}</text><text class="ax" x="346" y="154" text-anchor="end">${esc(t.aufwachen)}</text></svg></div>`; }
     archi += nachtKarte(d);
-    return kopf() + held('sleep', d, 'Sleep Score', LL(`${std(t.schlaf_h)} Std. Schlaf`, `${std(t.schlaf_h)} h of sleep`)) + `<div class="fac">${f('clock', LL('Dauer', 'Duration'), w.dauer, u ? LL(`Ziel ${u}–${o} Std.`, `Goal ${u}–${o} h`) : '')}${f('moon', LL('Schlafschuld', 'Sleep debt'), w.schlafschuld, schuld === null ? '' : LL(`Ø ${hm(schuld * 60)} zu wenig`, `avg ${hm(schuld * 60)} short`))}${f('consist', LL('Regelmäßigkeit', 'Consistency'), w.regelmaessigkeit, LL('letzte 7 Nächte', 'last 7 nights'))}${f('efficiency', LL('Effizienz', 'Efficiency'), w.effizienz, effizienz(d) === null ? '' : de(effizienz(d)) + LL(' % geschlafen', '% asleep'))}${f('gauge', LL('Phasen', 'Stages'), w.phasen, LL('Tief und REM', 'Deep and REM'))}<div class="leg"><span>${LL(`Punkte von 0 bis 100. Dauer zählt am meisten, Phasen am wenigsten, weil Uhren sie ungenau messen.`, `Points from 0 to 100. Duration counts most, stages least, because watches measure them imprecisely.`)}</span></div></div>` + hinweise(r)
+    return kopf() + held('sleep', d, 'Sleep Score', LL(`${std(t.schlaf_h)} Std. Schlaf`, `${std(t.schlaf_h)} h of sleep`)) + `<div class="fac">${f('clock', LL('Dauer', 'Duration'), w.dauer, bed ? LL(`Bedarf ${std(bed.bedarf_h)} Std.`, `Need ${std(bed.bedarf_h)} h`) : '')}${f('moon', LL('Schlafbilanz', 'Sleep balance'), w.schlafschuld, bed && bed.bilanz_h !== null ? LL(`vorher ${mitVorzeichen(bed.bilanz_h)}`, `before: ${mitVorzeichen(bed.bilanz_h)}`) : '')}${f('consist', LL('Regelmäßigkeit', 'Consistency'), w.regelmaessigkeit, LL('letzte 7 Nächte', 'last 7 nights'))}${f('efficiency', LL('Effizienz', 'Efficiency'), w.effizienz, effizienz(d) === null ? '' : de(effizienz(d)) + LL(' % geschlafen', '% asleep'))}${f('gauge', LL('Phasen', 'Stages'), w.phasen, LL('Tief und REM', 'Deep and REM'))}<div class="leg"><span>${LL(`Punkte von 0 bis 100. Bei der Dauer sind es 100, wenn du deinen Bedarf erreichst. Sie zählt am meisten, Phasen am wenigsten, weil Uhren sie ungenau messen.`, `Points from 0 to 100. Duration gets 100 when you reach your need. It counts most, stages least, because watches measure them imprecisely.`)}</span></div></div>` + hinweise(r) + planKarte(d)
       + (ph.length ? `<div class="card"><div class="row sp"><span class="cap">${LL(`Schlafphasen`, `Sleep stages`)}</span><span class="mut s">${esc(t.bettzeit || '')}${t.aufwachen ? LL(' bis ', ' to ') + esc(t.aufwachen) + uhrWort() : ''}</span></div>${ph.map(p => `<div class="st"><div class="row"><span>${p[0]}</span><span class="mut s">${de(p[1] / ges * 100)}${proz()}</span><span class="num">${hm(p[1])}</span></div><div class="bahn"><i style="width:${p[1] / ges * 100}%;background:${p[2]}"></i></div></div>`).join('')}</div>` : '') + archi
       + `<h2>${LL(`Letzte 7 Nächte`, `Last 7 nights`)}</h2>` + verlauf('sleep') + verlauf('dauer') + bettzeiten() + `<h2>${LL(`Monate`, `Months`)}</h2>` + monate('sleep') + monate('dauer');
+  },
+  plan() {
+    const d = datum, b = plan(d); if (!b) return kopf('sleep') + `<div class="tip"><b>${LL('Noch keine Empfehlung', 'No recommendation yet')}</b><p>${LL('Dafür fehlt dein Geburtsdatum im Profil.', 'Your date of birth is missing in the profile.')}</p></div>`;
+    const p = store.profil, z = schlafzeiten(d), last = M.strain.g(d), k = b.bilanz_zuschlag_h, unten = Scores.empfehlung(Scores.alterAm(p.geburtsdatum, plusTage(d, 1)))[0], wahl = []; for (let h = unten; h <= Scores.BEDARF.max_h; h += .25) wahl.push(h);
+    const teil = (i, n, t, v) => `<div class="zeile">${icon(i, 22, '#ffffffa6', 1.5)}<span class="cap">${n}<br><span class="wirkung">${t}</span></span><span class="v">${v}</span></div>`;
+    const grund = b.bilanz_h === null ? LL('zu wenig Nächte für eine Bilanz', 'not enough nights for a balance') : LL(`Bilanz ${mitVorzeichen(b.bilanz_h)} Std., letzte Nacht zählt am meisten`, `Balance ${mitVorzeichen(b.bilanz_h)} h, last night counts most`);
+    return kopf('sleep') + `<div class="hero"><div class="cap">${nachtName(d)}</div><div class="val" style="font-size:72px;line-height:1.1">${std(b.bedarf_h)}<small style="font-size:26px"> ${LL('Std.', 'h')}</small></div><p class="mut s">${LL('Schlaf wäre optimal für dich', 'of sleep would be ideal for you')}</p></div>
+    <form id="plan"><div class="card"><label class="f">${LL('Ich möchte aufwachen um', 'I want to wake up at')}<input id="s-weck" type="time" value="${String(uhrzeit(z.auf)).padStart(5, '0')}"></label><div id="zeiten">${zeitenTeil(d)}</div></div>
+    <h2>${LL('So setzt sich dein Bedarf zusammen', 'How your need adds up')}</h2><div class="fac">${teil('moon', LL('Grundbedarf', 'Base need'), p.schlafziel ? LL('von dir eingestellt', 'set by you') : LL('Richtwert für dein Alter', 'guide value for your age'), std(b.basis_h))}${teil('flame', LL('Belastung', 'Strain'), last === null ? LL('noch kein Wert', 'no value yet') : LL(`${de(last, 1)} an diesem Tag`, `${de(last, 1)} on this day`), mitVorzeichen(b.strain_h))}${teil('gauge', LL('Schlafbilanz', 'Sleep balance'), grund, mitVorzeichen(k))}<div class="leg"><span>${d === heute() ? LL('Steigt deine Belastung heute noch, steigt auch der Bedarf.', 'If your strain still rises today, so does your need.') + ' ' : ''}${LL('Fehlender Schlaf wird über mehrere Nächte verteilt, höchstens 1 Stunde mehr pro Nacht.', 'Missing sleep is spread over several nights, at most 1 hour extra per night.')}</span></div></div>
+    <h2>${LL('Schlafbilanz<small>Geschlafen minus gebraucht, letzte 7 Nächte zusammen', 'Sleep balance<small>Slept minus needed, last 7 nights combined')}</small></h2><div class="card">${b.bilanz_h === null ? `<p class="mut">${LL('Dafür braucht es mindestens 4 Nächte aus den letzten 7 Tagen.', 'This needs at least 4 nights from the last 7 days.')}</p>` : `<div class="row"><span class="val">${mitVorzeichen(b.bilanz_h)}<small> ${LL('Std.', 'h')}</small></span><span class="badge ${b.bilanz_h >= .5 ? 'up' : b.bilanz_h <= -.5 ? 'down' : ''}">${b.bilanz_h >= .5 ? LL('Überschuss', 'surplus') : b.bilanz_h <= -.5 ? LL('zu wenig Schlaf', 'too little sleep') : LL('ausgeglichen', 'balanced')}</span></div>
+      <table style="margin-top:10px"><tr><th></th><th>${LL('geschlafen', 'slept')}</th><th>${LL('gebraucht', 'needed')}</th><th>${LL('Bilanz', 'balance')}</th></tr>${b.liste.map(n => `<tr><td>${wtag(n.d)}, ${kurz(n.d)}</td><td class="num">${std(n.h)}</td><td class="mut">${std(n.soll)}</td><td class="num" style="color:${n.diff >= 0 ? 'var(--pos)' : 'var(--warn)'}">${mitVorzeichen(n.diff)}</td></tr>`).join('')}</table><p class="mut s" style="margin-top:8px">${LL('Gebraucht heißt hier Grundbedarf plus Belastung, ohne das Nachholen.', 'Needed means base need plus strain here, without catching up.')}</p>`}</div>${verlauf('bilanz', 30, LL('Schlafbilanz, 30 Tage', 'Sleep balance, 30 days'))}
+    <h2>${LL('Anpassen', 'Adjust')}</h2><div class="zwei"><label class="f">${LL('Grundbedarf', 'Base need')}<select id="s-ziel"><option value="">${LL('Automatisch', 'Automatic')}</option>${wahl.map(h => `<option value="${h}"${p.schlafziel === h ? ' selected' : ''}>${std(h)} ${LL('Std.', 'h')}</option>`).join('')}</select></label><label class="f">${LL('Einschlafdauer', 'Time to fall asleep')}<select id="s-ein">${[5, 10, 15, 20, 25, 30, 40, 50, 60].map(m => `<option value="${m}"${z.ein === m ? ' selected' : ''}>${m} min</option>`).join('')}</select></label></div></form>
+    <h2>${LL('Gut zu wissen', 'Good to know')}</h2><div class="card s mut"><p>${LL('Deine Uhr misst nicht, wie lange du zum Einschlafen brauchst. 15 Minuten sind ein Startwert, bis 30 Minuten gelten als normal. Stell oben ein, was bei dir passt.', 'Your watch does not measure how long you take to fall asleep. 15 minutes is a starting value, up to 30 minutes is considered normal. Set what fits you above.')}</p><p style="margin-top:8px">${LL('Grundbedarf und Nachholen stützen sich auf Schlafstudien. Wie viele Minuten Belastung ausmacht, hat noch keine Studie gezeigt. Der Zuschlag bis 30 Minuten ist deshalb eine eigene Festlegung, ebenso die genauen Gewichte. Kurze Nickerchen zählen nicht mit.', 'Base need and catching up are based on sleep studies. No study has shown how many minutes strain adds. The extra of up to 30 minutes is therefore this app\'s own choice, as are the exact weights. Short naps are not counted.')}</p></div>`;
   },
   recovery() {
     const d = datum, r = E[d]?.recovery; if (!r || !D.tage[d]) return kopf() + keinTag();
@@ -1306,12 +1368,12 @@ const ANSICHT = {
   },
   trends() {
     const m = M[trend.m], n = trend.z, bis = plusTage(letzter || heute(), -trend.ab * n), r = reihe(trend.m, bis, n), v = da(r), alt = da(reihe(trend.m, plusTage(bis, -n), n)), a = v.length ? mittel(v) : null, b = alt.length >= Math.max(3, n * .3) ? mittel(alt) : null;
-    const ch = a !== null && b ? (a - b) / b * 100 : null, gut = ch && m.gut ? Math.sign(ch) === m.gut : null, ub = ueblich(trend.m, plusTage(bis, 1)), namen = { 7: LL('Woche', 'Week'), 30: LL('30 Tage', '30 days'), 91: LL('3 Monate', '3 months'), 182: LL('6 Monate', '6 months'), 365: LL('Jahr', 'Year') };
+    const ch = a !== null && b && !m.umNull ? (a - b) / b * 100 : null, gut = ch && m.gut ? Math.sign(ch) === m.gut : null, ub = ueblich(trend.m, plusTage(bis, 1)), namen = { 7: LL('Woche', 'Week'), 30: LL('30 Tage', '30 days'), 91: LL('3 Monate', '3 months'), 182: LL('6 Monate', '6 months'), 365: LL('Jahr', 'Year') };
     return `<header class="kopf"><span></span><span class="cap" style="text-align:center">Trends</span><button data-seite="data" aria-label="${LL(`Profil und Einstellungen`, `Profile and settings`)}">${icon('gear', 24, '#fff', 1.8)}</button></header>
     <label class="f">${LL(`Wert`, `Metric`)}<select id="wahl">${Object.entries(M).filter(([k, x]) => k === trend.m || Object.keys(E).some(d => x.g(d) !== null)).map(([k, x]) => `<option value="${k}"${k === trend.m ? ' selected' : ''}>${x.lang || x.n}</option>`).join('')}</select></label>
     <div class="seg">${[[7, 'W'], [30, 'M'], [91, '3M'], [182, '6M'], [365, LL('1J', '1Y')]].map(([z, t]) => `<button data-zeit="${z}" class="${z === n ? 'on' : ''}" aria-label="${namen[z]}">${t}</button>`).join('')}</div>
     <div class="row sp" style="margin:16px 0 0"><div><div class="cap mut">${LL(`Durchschnitt`, `Average`)}</div><div class="val" style="font-size:40px">${a === null ? '–' : m.f(a)}${m.e === '%' ? LL(' ', '') : ' '}<small style="font-size:18px">${m.e}</small></div></div><div class="pill"><button data-ab="1" aria-label="${LL(`Früher`, `Earlier`)}" style="padding:12px 8px">${icon('back', 18, '#fff', 2.4)}</button><span class="s" style="text-align:center">${kurz(plusTage(bis, 1 - n))} –<br>${kurz(bis)}</span><button data-ab="-1" aria-label="${LL(`Später`, `Later`)}" style="padding:12px 8px"${trend.ab ? '' : ' disabled'}>${icon('next', 18, '#fff', 2.4)}</button></div></div>
-    ${ch === null ? `<p class="mut s">${LL('Für einen Vergleich mit dem Zeitraum davor fehlen Daten.', 'There is not enough data to compare with the period before.')}</p>` : `<span class="badge ${gut === null ? '' : gut ? 'up' : 'down'}">${pfeil(Math.sign(+ch.toFixed(1)), 'currentColor')} ${LL(`${de(Math.abs(ch), 1)} % gegenüber davor (Ø ${m.f(b)})`, `${de(Math.abs(ch), 1)}% compared with before (avg ${m.f(b)})`)}</span>`}
+    ${m.umNull ? '' : ch === null ? `<p class="mut s">${LL('Für einen Vergleich mit dem Zeitraum davor fehlen Daten.', 'There is not enough data to compare with the period before.')}</p>` : `<span class="badge ${gut === null ? '' : gut ? 'up' : 'down'}">${pfeil(Math.sign(+ch.toFixed(1)), 'currentColor')} ${LL(`${de(Math.abs(ch), 1)} % gegenüber davor (Ø ${m.f(b)})`, `${de(Math.abs(ch), 1)}% compared with before (avg ${m.f(b)})`)}</span>`}
     ${ch === null ? '' : `<p style="margin:14px 0 0;font-size:16px;font-weight:500">${LL(`Dein Durchschnitt liegt bei ${m.f(a)}${mitE(m.e)}. ${m.f(a) === m.f(b) ? 'Das ist genauso hoch wie im Zeitraum davor' : `Das ist ${a > b ? 'höher' : 'niedriger'} als im Zeitraum davor`} (${m.f(b)}${mitE(m.e)}).`, `Your average is ${m.f(a)}${mitE(m.e)}. ${m.f(a) === m.f(b) ? 'That is the same as in the period before' : `That is ${a > b ? 'higher' : 'lower'} than in the period before`} (${m.f(b)}${mitE(m.e)}).`)}</p>`}
     <div class="card" style="margin-top:14px"><div class="row sp"><span class="cap">${m.n}</span><span class="mut s">${ub ? `${LL(`Üblich: `, `Usual: `)}<b class="num" style="color:#fff;font-size:15px">${m.f(ub[0])}–${m.f(ub[1])}</b>${mitE(m.e)}` : ''}</span></div>${bild(trend.m, bis, n)}<p class="mut s" style="margin-top:8px">${LL(`${v.length} von ${n} Tagen mit Wert. Tippe ins Diagramm oder fahr mit der Maus darüber, um den genauen Wert zu sehen.`, `${v.length} of ${n} days with a value. Tap the chart or move the mouse over it to see the exact value.`)}</p></div>${n > 8 ? aufteilung(trend.m, bis, n) : ''}`
       + `<h2>${LL(`Woche und Monat im Vergleich`, `Week and month compared`)}</h2>` + vergleich() + `<h2>${LL(`Dein Normalbereich<small>Letzte 28 Tage gegen die 28 Tage davor`, `Your normal range<small>Last 28 days against the 28 days before`)}</small></h2>` + basislinien() + `<h2>${LL(`Zusammenhänge<small>In deinen Daten. Sie zeigen, was zusammen auftritt, nicht was die Ursache ist.`, `Patterns<small>In your data. They show what occurs together, not what the cause is.`)}</small></h2>` + muster();
@@ -1357,7 +1419,7 @@ function monate(k) { // vom Beginn des sechsten Vormonats bis zum gewählten Tag
 }
 function vergleich() {
   const z = k => { const m = M[k], w = n => { const a = [0, 1].map(i => da(reihe(k, plusTage(letzter, -i * n), n))); return a.map(v => v.length ? m.f(mittel(v)) : '–'); }, [a, b] = w(7), [c, d] = w(30); return `<tr><td>${m.n}</td><td class="num">${a}</td><td class="mut">${b}</td><td class="num">${c}</td><td class="mut">${d}</td></tr>`; };
-  return `<div class="card"><table><tr><th></th>${LL(`<th>7 Tage</th><th>davor</th><th>30 Tage</th><th>davor</th>`, `<th>7 days</th><th>before</th><th>30 days</th><th>before</th>`)}</tr>${['recovery', 'sleep', 'strain', 'stress', 'hrv', 'rhr', 'dauer'].map(z).join('')}</table></div>`;
+  return `<div class="card"><table><tr><th></th>${LL(`<th>7 Tage</th><th>davor</th><th>30 Tage</th><th>davor</th>`, `<th>7 days</th><th>before</th><th>30 days</th><th>before</th>`)}</tr>${['recovery', 'sleep', 'strain', 'stress', 'hrv', 'rhr', 'dauer', 'bedarf', 'bilanz'].map(z).join('')}</table></div>`;
 }
 function basislinien() {
   return ['hrv', 'rhr', 'dauer', 'atem', 'tief', 'rem', 'strain'].map(k => { const m = M[k], a = da(reihe(k, letzter, 28)), b = da(reihe(k, plusTage(letzter, -28), 28)); if (a.length < 14 || b.length < 14) return '';
@@ -1377,9 +1439,9 @@ function muster() {
 
 // ---------- Anzeigen ----------
 function zeige(oben) {
-  if (!ANSICHT[seite]) seite = 'home'; const v = $('#view'), y = v.scrollTop, leer = !Object.keys(E).length && ['home', 'sleep', 'recovery', 'strain', 'trends', 'stress', 'alter'].includes(seite);
+  if (!ANSICHT[seite]) seite = 'home'; const v = $('#view'), y = v.scrollTop, leer = !Object.keys(E).length && ['home', 'sleep', 'recovery', 'strain', 'trends', 'stress', 'alter', 'plan'].includes(seite);
   v.innerHTML = leer ? willkommen() : ANSICHT[seite](); v.scrollTop = oben ? 0 : y;
-  const n = SEITEN[seite] ? seite : seite === 'training' ? 'strain' : ['stress', 'alter'].includes(seite) ? 'home' : ''; $('#nav').innerHTML = Object.entries(SEITEN).map(([k, [i, t]]) => `<button data-seite="${k}" class="${k === n ? 'on' : ''}"${k === n ? ' aria-current="page"' : ''}>${icon(i, 24)}<span>${t}</span></button>`).join('');
+  const n = SEITEN[seite] ? seite : seite === 'training' ? 'strain' : ['stress', 'alter'].includes(seite) ? 'home' : seite === 'plan' ? 'sleep' : ''; $('#nav').innerHTML = Object.entries(SEITEN).map(([k, [i, t]]) => `<button data-seite="${k}" class="${k === n ? 'on' : ''}"${k === n ? ' aria-current="page"' : ''}>${icon(i, 24)}<span>${t}</span></button>`).join('');
   Ringe.start(v);
 }
 function gehe(s) { seite = s; loeschen = false; if (location.hash.slice(1) !== s) { try { history.pushState(null, '', '#' + s); } catch { /* Rahmen erlaubt es nicht */ } } zeige(true); }
@@ -1434,7 +1496,11 @@ $('#datei').addEventListener('change', async e => {
     arbeit = ''; rechne(); if (letzter) datum = letzter; gehe(seite === 'data' ? 'data' : 'home'); toast(t || LL('Keine Daten gefunden', 'No data found'));
   } catch (x) { arbeit = ''; zeige(); toast(LL('Import nicht möglich: ', 'Import not possible: ') + x.message); }
 });
-document.addEventListener('change', e => { if (e.target.id === 'wahl') { trend.m = e.target.value; trend.ab = 0; zeige(); } if (e.target.id === 't-datum' && e.target.value) { formTag = e.target.value; zeige(); } });
+document.addEventListener('change', e => { const w = e.target.value, i = e.target.id;
+  if (i === 's-weck' && w) { store.setProfil({ weckzeit: w }); $('#zeiten').innerHTML = zeitenTeil(datum); return; } // Feld selbst bleibt stehen, sonst schließt sich die Uhrauswahl
+  if (i === 's-ein') { store.setProfil({ einschlafdauer: +w }); $('#zeiten').innerHTML = zeitenTeil(datum); return; }
+  if (i === 's-ziel') { store.setProfil({ schlafziel: w ? +w : null }); rechne(); zeige(); return; }
+  if (e.target.id === 'wahl') { trend.m = e.target.value; trend.ab = 0; zeige(); } if (e.target.id === 't-datum' && e.target.value) { formTag = e.target.value; zeige(); } });
 document.addEventListener('pointerdown', grafZeigen); document.addEventListener('pointermove', e => { if (e.pointerType === 'mouse' || e.buttons) grafZeigen(e); });
 // Schild ausblenden: Maus verlässt die Seite, Scrollen oder Wechsel in ein anderes Fenster (daneben zeigen oder tippen erledigt grafZeigen)
 document.documentElement.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') grafWeg(); }); document.addEventListener('scroll', grafWeg, true); addEventListener('blur', grafWeg);
