@@ -445,6 +445,19 @@ const Scores = (() => {
       const bedarf = bedarfAm(tage, out, profil, d), schlaf = sleepScore(z, alter, vorher, bedarf); Object.assign(out[d], { bedarf, schlaf, recovery: recovery(schlaf.wert, z, alter, vorher) }); }
     return out;
   }
+  // ---------- Ruhepuls aus ruhigen 5 Minuten (Original: algorithmen/ruhepuls.py, Begründung in doku_ruhepuls.md) ----------
+  const RUHE = { minuten: 5, vorlauf: 5, spanne: 8, ohneBettzeit: 1320 };
+  function ruhepulsMoment(tag, folge, puls) { // {wert, ab, hf} der ruhigsten 5 Minuten zwischen Aufwachen und Einschlafen
+    const p = RUHE, n = p.minuten, auf = minuten(tag?.aufwachen), bett = minuten(folge?.bettzeit); if (auf === null || !puls?.bewegung) return null;
+    const ende = bett === null ? p.ohneBettzeit : bett >= 720 ? bett : 1440; let best = null;
+    for (let i = auf + p.vorlauf; i + n <= ende; i++) { const w = puls.hf.slice(i, i + n);
+      if (w.some(h => !h) || Math.max(...w) - Math.min(...w) > p.spanne || puls.bewegung.slice(i - p.vorlauf, i + n).some(Boolean)) continue;
+      const s = summe(w); if (!best || s < best.s) best = { s, ab: i, hf: w }; }
+    return best && { wert: best.s / n, ab: best.ab, hf: best.hf };
+  }
+  // Zuerst gilt der Wert von Google. Ein ruhiger Moment ersetzt ihn, sobald er niedriger ist.
+  const ruhepuls = (google, moment) => moment && (google === null || moment.wert < google) ? moment.wert : google;
+
   // ---------- Stress und biologisches Alter (Original: algorithmen/stress_alter.py, Quellen in doku_stress_alter.md) ----------
   const STRESS = { basisTage: 28, basisMin: 14, gewichte: { hrv: .25, ruhepuls: .2, wachpuls: .25, schlaf: .1, atem: .1, temp: .1 }, sdMin: { hrv: .05, ruhepuls: 1, wachpuls: .02, schlaf: .5, atem: .3, temp: .15 },
     zDeckel: 3, minGewicht: .4, streuung: .65, ruhelage: .3, vorlauf: 2, vorlaufLang: 30, langAb: 20, mindFenster: 24, kurveBasisMin: 7 };
@@ -496,7 +509,7 @@ const Scores = (() => {
     const s = summe(da), andere = [...da.map(v => s - v), s / 2, s], gleich = Object.keys(jahre).filter(k => jahre[k] !== null && jahreKurz[k] !== null);
     return { alter: echt + s, echt, von: echt + Math.min(...andere), bis: echt + Math.max(...andere), jahre, jahreKurz, werte, werteKurz, tempo: gleich.length >= 4 ? klemm(1 + summe(gleich.map(k => jahreKurz[k] - jahre[k])) / .5, -1, 3) : null };
   }
-  return { streuungUhrzeit, BEDARF, bedarfAm, bettzeiten, wachliegen, STRESS, ALTER, stressTage, biologischesAlter, SCHLAF, RECOVERY, sleepScore, recovery, strainTag, lastEinheit, einheitPuls, stauche, reserve, bestimmeHfmax, alleTage, alterAm, empfehlung, basis, plusTage, minuten, zahl, mittel, sd, median, rund1 };
+  return { RUHE, ruhepulsMoment, ruhepuls, streuungUhrzeit, BEDARF, bedarfAm, bettzeiten, wachliegen, STRESS, ALTER, stressTage, biologischesAlter, SCHLAF, RECOVERY, sleepScore, recovery, strainTag, lastEinheit, einheitPuls, stauche, reserve, bestimmeHfmax, alleTage, alterAm, empfehlung, basis, plusTage, minuten, zahl, mittel, sd, median, rund1 };
 })();
 if (typeof module !== 'undefined') module.exports = Scores;
 
@@ -1069,7 +1082,7 @@ const Google = (() => {
 })();
 
 // ==== fenster.js
-// Fenster mit Einzelheiten zu den Werten des Sleep Scores. Öffnet sich über der Seite; schließen per Kreuz, Tippen daneben oder Esc.
+// Fenster mit Einzelheiten zu den Werten des Sleep Scores und zum Ruhepuls. Öffnet sich über der Seite; schließen per Kreuz, Tippen daneben oder Esc.
 const abendMin = m => m === null ? null : m >= 720 ? m - 1440 : m; // Minuten ab 0 Uhr des Aufwachtags, der Abend davor ist negativ
 
 // Eine Säule je Nacht, Spalten und Beschriftung wie beim Sleep-Score-Graphen. punkte [{d, v, von, bis, oben, unten, innen, gut, lang}]; v liegt an der hellen Kante
@@ -1116,13 +1129,22 @@ const FENSTER = {
     return { titel: LL('Phasen', 'Stages'), html: `<p class="mut s">${LL('Anteil an deiner Schlafzeit.', 'Share of your sleep time.')}</p>${karte(LL('Tiefschlaf', 'Deep sleep'), 'tiefschlaf_min', LL(`gut ab ${jung ? 20 : 16} %`, `good from ${jung ? 20 : 16}%`))}${karte('REM', 'rem_min', LL('gut ab 21 %', 'good from 21%'))}`,
       regel: LL('Beide Phasen zählen gleich viel. Uhren messen sie nur ungenau, deshalb haben sie wenig Gewicht.', 'Both stages count equally. Watches only measure them roughly, so they carry little weight.') };
   },
+  ruhepuls(d) {
+    const x = ruhig(d), g = roh('ruhepuls')(d), v = M.rhr.g(d), eigen = x && v === x.wert, hand = D.herkunft[d]?.ruhepuls === 'manuell', S = LL(' S/min', ' bpm');
+    const was = hand ? LL('Diesen Wert hast du selbst eingetragen.', 'You entered this value yourself.')
+      : eigen ? LL(`Um <b class="num">${uhrzeit(x.ab)}</b> Uhr warst du 5 Minuten ruhig. Dein Puls: <b class="num">${x.hf.join(', ')}</b>. Der Durchschnitt ist dein Ruhepuls.`, `At <b class="num">${uhrzeit(x.ab)}</b> you were calm for 5 minutes. Your heart rate: <b class="num">${x.hf.join(', ')}</b>. The average is your resting heart rate.`)
+      : x ? LL(`Dein ruhigster Moment lag um ${uhrzeit(x.ab)} Uhr bei ${de(x.wert)}${S}. Das ist nicht niedriger als der Wert von Google, deshalb gilt der.`, `Your calmest moment was at ${uhrzeit(x.ab)} with ${de(x.wert)}${S}. That is not lower than Google's value, so Google's counts.`)
+      : LL('Noch kein ruhiger Moment gefunden, deshalb gilt der Wert von Google.', 'No calm moment found yet, so Google\'s value counts.');
+    return { titel: M.rhr.n, wert: v, klein: M.rhr.e, html: `<p>${was}</p>${eigen && g !== null ? `<p class="mut s" style="margin-top:6px">${LL(`Google sagt für diesen Tag ${de(g)}${S}.`, `Google says ${de(g)}${S} for this day.`)}</p>` : ''}${bild('rhr', d, 7)}`,
+      regel: LL('Bei jedem Abruf von Google sucht die App zwischen Aufwachen und Einschlafen die 5 Minuten mit dem niedrigsten Puls: ohne Schritte, auch in den 5 Minuten davor, und mit höchstens 8 Schlägen Unterschied. Schlaf zählt nicht mit. Erholung, Belastung, Stress und biologisches Alter rechnen weiter mit dem Wert von Google.', 'Each time it gets data from Google, the app looks between waking up and falling asleep for the 5 minutes with the lowest heart rate: no steps, also in the 5 minutes before, and at most 8 beats difference. Sleep does not count. Recovery, strain, stress and biological age keep using Google\'s value.'), trend: 'rhr' };
+  },
 };
 
 let fensterVon = null;
 function fensterZu() { const f = $('#fenster'); if (!f) return; f.remove(); grafWeg(); if (fensterVon?.isConnected) fensterVon.focus({ preventScroll: true }); fensterVon = null; }
 function fensterAuf(k, von) {
-  fensterZu(); fensterVon = von; const d = datum, f = FENSTER[k](d), p = E[d]?.schlaf?.teilwerte[k] ?? null, g = Scores.SCHLAF.gewichte[k], e = document.createElement('div'); e.id = 'fenster';
-  e.innerHTML = `<div role="dialog" aria-modal="true" aria-label="${f.titel}"><header><span><span class="cap">${f.titel}</span><br><span class="mut s">${wtag(d)}, ${kurz(d)}</span></span><span class="punkte"><b class="num">${p === null ? '–' : de(p)}</b><small>${LL('von 100', 'out of 100')}</small></span><button data-zu aria-label="${LL('Schließen', 'Close')}">${icon('close', 22, '#fff', 2)}</button></header><div class="inhalt">${f.html}<p class="regel s">${f.regel ? f.regel + ' ' : ''}${LL(`Macht ${de(g * 100)} % deines Sleep Scores aus.`, `Makes up ${de(g * 100)}% of your Sleep Score.`)}</p>${f.knopf ? `<button class="btn" data-seite="${f.knopf[0]}">${f.knopf[1]}</button>` : ''}${f.trend ? `<button class="btn" data-trend="${f.trend}">${LL('Längerer Verlauf in Trends', 'Longer history in Trends')}</button>` : ''}</div></div>`;
+  fensterZu(); fensterVon = von; const d = datum, f = FENSTER[k](d), p = 'wert' in f ? f.wert : E[d]?.schlaf?.teilwerte[k] ?? null, g = Scores.SCHLAF.gewichte[k], e = document.createElement('div'); e.id = 'fenster';
+  e.innerHTML = `<div role="dialog" aria-modal="true" aria-label="${f.titel}"><header><span><span class="cap">${f.titel}</span><br><span class="mut s">${wtag(d)}, ${kurz(d)}</span></span><span class="punkte"><b class="num">${p === null ? '–' : de(p)}</b><small>${f.klein || LL('von 100', 'out of 100')}</small></span><button data-zu aria-label="${LL('Schließen', 'Close')}">${icon('close', 22, '#fff', 2)}</button></header><div class="inhalt">${f.html}<p class="regel s">${f.regel ? f.regel + ' ' : ''}${g ? LL(`Macht ${de(g * 100)} % deines Sleep Scores aus.`, `Makes up ${de(g * 100)}% of your Sleep Score.`) : ''}</p>${f.knopf ? `<button class="btn" data-seite="${f.knopf[0]}">${f.knopf[1]}</button>` : ''}${f.trend ? `<button class="btn" data-trend="${f.trend}">${LL('Längerer Verlauf in Trends', 'Longer history in Trends')}</button>` : ''}</div></div>`;
   $('#app').append(e); e.querySelector('[data-zu]').focus({ preventScroll: true });
 }
 document.addEventListener('click', e => { if (e.target.id === 'fenster' || e.target.closest('[data-zu]')) return fensterZu(); const b = e.target.closest('[data-fenster]'); if (b) fensterAuf(b.dataset.fenster, b); });
@@ -1132,16 +1154,18 @@ document.addEventListener('keydown', e => { const f = $('#fenster'); if (!f) ret
 // ==== app.js
 // Zustand, Bereiche und Bedienung.
 const store = new Store();
-let D = { tage: {}, herkunft: {}, einheiten: [], puls: {} }, E = {}, ST = {}, BIO = new Map(), PLAN = new Map(), datum = heute(), seite = 'home', letzter = null, arbeit = '', trend = { m: 'recovery', z: 30, ab: 0 }, bereit = false, formTag = null, loeschen = false;
+let D = { tage: {}, herkunft: {}, einheiten: [], puls: {} }, E = {}, ST = {}, BIO = new Map(), PLAN = new Map(), RUHIG = new Map(), datum = heute(), seite = 'home', letzter = null, arbeit = '', trend = { m: 'recovery', z: 30, ab: 0 }, bereit = false, formTag = null, loeschen = false;
 let SEITEN; woerter(() => { SEITEN = { home: ['home', 'Home'], sleep: ['moon', LL('Schlaf', 'Sleep')], recovery: ['heart', LL('Erholung', 'Recovery')], strain: ['flame', LL('Belastung', 'Strain')], trends: ['gauge', 'Trends'] }; });
 
 function rechne() {
-  D = store.lies(); E = Scores.alleTage({ ...D, profil: store.profil }); ST = Scores.stressTage(D.tage, D.puls); BIO = new Map(); PLAN = new Map(); for (const k in GRAF) delete GRAF[k];
+  D = store.lies(); E = Scores.alleTage({ ...D, profil: store.profil }); ST = Scores.stressTage(D.tage, D.puls); BIO = new Map(); PLAN = new Map(); RUHIG = new Map(); for (const k in GRAF) delete GRAF[k];
   letzter = Object.keys(E).filter(d => ['schlaf', 'recovery', 'strain'].some(k => E[d][k].wert !== null) || Object.keys(D.tage[d] || {}).length).sort().at(-1) || null;
 }
 const bio = d => { if (!BIO.has(d)) BIO.set(d, Scores.biologischesAlter(D.tage, d, store.profil.geburtsdatum)); return BIO.get(d); };
 // Bedarf der Nacht, die auf Tag d folgt; bilanz_h darin umfasst die 7 Nächte bis einschließlich d
 const plan = d => { if (!PLAN.has(d)) PLAN.set(d, Scores.bedarfAm(D.tage, E, store.profil, plusTage(d, 1))); return PLAN.get(d); };
+// Ruhigste 5 Minuten eines Tages. Von Hand Eingetragenes geht vor. Erholung, Belastung, Stress und Alter rechnen weiter mit dem Google-Wert.
+const ruhig = d => { if (!RUHIG.has(d)) RUHIG.set(d, D.herkunft[d]?.ruhepuls === 'manuell' ? null : Scores.ruhepulsMoment(D.tage[d], D.tage[plusTage(d, 1)], D.puls[d])); return RUHIG.get(d); };
 const mitVorzeichen = h => { const t = hm(Math.abs(h) * 60); return t === '0:00' ? t : (h < 0 ? '−' : '+') + t; };
 // ---------- Metriken: ein Zugriff für alle Listen und Diagramme ----------
 const roh = f => d => D.tage[d]?.[f] ?? null, score = k => d => E[d]?.[k].wert ?? null;
@@ -1154,7 +1178,8 @@ let M; woerter(() => { M = {
   stress: { n: 'Stress', i: 'gauge', g: d => ST[d]?.wert ?? null, e: '', nk: 1, c: 'var(--rec-data)', gut: -1 },
   alter: { n: LL('Biologisches Alter', 'Biological age'), i: 'clock', g: d => bio(d)?.alter ?? null, e: LL('Jahre', 'years'), nk: 1, c: 'var(--pos)' },
   hrv: { n: 'HRV', lang: LL('Herzratenvariabilität', 'Heart rate variability'), i: 'hrv', g: roh('hrv'), e: 'ms', c: 'var(--rec-data)', gut: 1 },
-  rhr: { n: LL('Ruhepuls', 'Resting heart rate'), i: 'rhr', g: roh('ruhepuls'), e: LL('S/min', 'bpm'), c: 'var(--rec-data)', gut: -1 },
+  rhr: { n: LL('Ruhepuls', 'Resting heart rate'), i: 'rhr', g: d => Scores.ruhepuls(roh('ruhepuls')(d), ruhig(d)), e: LL('S/min', 'bpm'), c: 'var(--rec-data)', gut: -1 },
+  rhrG: { n: LL('Ruhepuls (Google)', 'Resting HR (Google)'), i: 'rhr', g: roh('ruhepuls'), e: LL('S/min', 'bpm'), c: 'var(--rec-data)', gut: -1 },
   dauer: { n: LL('Schlafdauer', 'Sleep duration'), i: 'clock', g: roh('schlaf_h'), e: LL('Std.', 'h'), f: std, spanne: .25, c: 'var(--sleep)' },
   bedarf: { n: LL('Schlafbedarf', 'Sleep need'), i: 'moon', g: d => E[d]?.bedarf && D.tage[d]?.schlaf_h ? E[d].bedarf.bedarf_h : null, e: LL('Std.', 'h'), f: std, spanne: .25, c: 'var(--sleep)' },
   bilanz: { n: LL('Schlafbilanz', 'Sleep balance'), lang: LL('Schlafbilanz, 7 Nächte', 'Sleep balance, 7 nights'), i: 'gauge', g: d => D.tage[d]?.schlaf_h ? plan(d)?.bilanz_h ?? null : null, e: LL('Std.', 'h'), f: mitVorzeichen, spanne: 1, c: 'var(--sleep)', gut: 1, umNull: true },
@@ -1174,11 +1199,11 @@ const reihe = (k, bis, n) => Array.from({ length: n }, (_, i) => { const d = plu
 const da = a => a.map(p => p.v).filter(v => v !== null);
 const schnitt = (k, bis, n = 28) => { const v = da(reihe(k, plusTage(bis, -1), n)); return v.length >= 7 ? mittel(v) : null; };
 // üblicher Bereich wie im Recovery-Modell: Mittel der 28 Vortage ± 0,5 Standardabweichungen
-const ueblich = (k, bis) => { const v = da(reihe(k, plusTage(bis, -1), 28)); if (v.length < 14) return null; const l = k === 'hrv', w = l ? v.map(Math.log) : v, m = mittel(w), s = .5 * Math.max(sd(w), l ? .05 : k === 'rhr' ? 1 : 0), z = l ? Math.exp : x => x; return [z(m - s), z(m + s)]; };
+const ueblich = (k, bis) => { const v = da(reihe(k, plusTage(bis, -1), 28)); if (v.length < 14) return null; const l = k === 'hrv', w = l ? v.map(Math.log) : v, m = mittel(w), s = .5 * Math.max(sd(w), l ? .05 : /^rhr/.test(k) ? 1 : 0), z = l ? Math.exp : x => x; return [z(m - s), z(m + s)]; };
 
 // ---------- Teile ----------
 const zeile = (k, d) => { const m = M[k], v = m.g(d); if (v === null) return ''; const a = schnitt(k, d), r = a === null || m.f(v) === m.f(a) ? 0 : v > a ? 1 : -1, c = !m.gut || !r ? '#ffffff80' : r === m.gut ? 'var(--pos)' : 'var(--warn)';
-  return `<button class="zeile" data-trend="${k}">${icon(m.i, 23, '#ffffffa6', 1.5)}<span class="cap">${m.n}</span><span class="v">${m.f(v)}<u>${m.e}</u><small>${a === null ? '' : LL('Ø ', 'avg ') + m.f(a)}</small></span><i>${pfeil(r, c)}</i></button>`; };
+  return `<button class="zeile" ${k === 'rhr' ? 'data-fenster="ruhepuls" aria-haspopup="dialog"' : `data-trend="${k}"`}>${icon(m.i, 23, '#ffffffa6', 1.5)}<span class="cap">${m.n}</span><span class="v">${m.f(v)}<u>${m.e}</u><small>${a === null ? '' : LL('Ø ', 'avg ') + m.f(a)}</small></span><i>${pfeil(r, c)}</i></button>`; };
 const ringWert = (k, d) => { const v = M[k].g(d); return v === null ? '–' : k === 'strain' ? de(v, 1) : `${de(v)}<small>%</small>`; };
 const anteil = (k, d) => { const v = M[k].g(d); return v === null ? null : v / (k === 'strain' ? 21 : 100); };
 const farbe = (k, d) => k === 'recovery' ? recFarbe(M.recovery.g(d) ?? 0) : M[k].c;
@@ -1230,7 +1255,7 @@ const einheitZeile = e => { const l = einheitLast(e), dauer = e.dauer_min ? hm(e
 const tagEinheiten = d => D.einheiten.filter(e => e.datum === d);
 
 function einordnung(d) {
-  const r = M.recovery.g(d), t = [], h = M.hrv.g(d), hb = ueblich('hrv', d), p = M.rhr.g(d), pb = ueblich('rhr', d), s = M.dauer.g(d);
+  const r = M.recovery.g(d), t = [], h = M.hrv.g(d), hb = ueblich('hrv', d), p = M.rhrG.g(d), pb = ueblich('rhrG', d), s = M.dauer.g(d);
   if (s !== null && E[d]?.bedarf) { const b = E[d].bedarf.bedarf_h, x = Math.round((s - b) * 60), n = std(b); t.push(Math.abs(x) <= 10 ? LL(`Du hast ${std(s)} Stunden geschlafen und damit deinen Bedarf von ${n} getroffen.`, `You slept ${std(s)} hours and met your need of ${n}.`) : LL(`Du hast ${std(s)} Stunden geschlafen, ${hm(Math.abs(x))} ${x < 0 ? 'weniger' : 'mehr'} als deinen Bedarf von ${n}.`, `You slept ${std(s)} hours, ${hm(Math.abs(x))} ${x < 0 ? 'less' : 'more'} than your need of ${n}.`)); }
   const lage = (v, b) => v < b[0] ? LL('niedriger als bei dir üblich', 'lower than usual for you') : v > b[1] ? LL('höher als bei dir üblich', 'higher than usual for you') : LL('im üblichen Bereich', 'in your usual range');
   if (h !== null && hb && p !== null && pb) { const a = lage(h, hb), b = lage(p, pb); t.push(a === b ? LL(`HRV und Ruhepuls sind beide ${a}.`, `Your HRV and resting heart rate are both ${a}.`) : LL(`Deine HRV ist ${a}, dein Ruhepuls ${b}.`, `Your HRV is ${a}, your resting heart rate is ${b}.`)); }
@@ -1269,8 +1294,8 @@ function tacho(v, breite) { // Halbkreis von 0 bis 3 mit drei Stufen
   const P = x => { const w = Math.PI * (1 - x / 3); return `${(100 + 86 * Math.cos(w)).toFixed(2)} ${(98 - 86 * Math.sin(w)).toFixed(2)}`; }, bogen = (a, b, c) => `<path d="M${P(a)}A86 86 0 0 1 ${P(b)}" fill="none" stroke="${c}" stroke-width="13"/>`;
   return `<svg class="tacho" viewBox="0 0 200 106" width="${breite}" aria-hidden="true">${GRENZEN_F.stress.map(([a, c], i) => bogen(a + (i ? .025 : 0), a + 1 - (i < 2 ? .025 : 0), v === null ? '#ffffff1f' : `color-mix(in srgb, ${c} ${stressFarbe(v) === c ? 100 : 28}%, #2a343a)`)).join('')}${v === null ? '' : `<circle cx="${P(v).split(' ')[0]}" cy="${P(v).split(' ')[1]}" r="9" fill="#fff" stroke="#1d262b" stroke-width="4"/>`}</svg>`;
 }
-let TEIL; woerter(() => { TEIL = { hrv: ['hrv', 'HRV', d => M.hrv.g(d)], ruhepuls: ['rhr', M.rhr.n, d => M.rhr.g(d)], wachpuls: ['heart', LL('Puls in Ruhe am Tag', 'Daytime heart rate at rest')], schlaf: ['clock', M.dauer.n, d => M.dauer.g(d)], atem: ['lungs', M.atem.n, d => M.atem.g(d)], temp: ['thermo', M.temp.n, d => M.temp.g(d)] }; });
-const TEIL_M = { hrv: 'hrv', ruhepuls: 'rhr', schlaf: 'dauer', atem: 'atem', temp: 'temp' };
+let TEIL; woerter(() => { TEIL = { hrv: ['hrv', 'HRV', d => M.hrv.g(d)], ruhepuls: ['rhr', M.rhrG.n, d => M.rhrG.g(d)], wachpuls: ['heart', LL('Puls in Ruhe am Tag', 'Daytime heart rate at rest')], schlaf: ['clock', M.dauer.n, d => M.dauer.g(d)], atem: ['lungs', M.atem.n, d => M.atem.g(d)], temp: ['thermo', M.temp.n, d => M.temp.g(d)] }; });
+const TEIL_M = { hrv: 'hrv', ruhepuls: 'rhrG', schlaf: 'dauer', atem: 'atem', temp: 'temp' };
 // Der Verlauf in Viertelstunden: Mittel der ruhigen 5-Minuten-Fenster, Lücken bleiben Lücken
 const viertel = (k, d) => Array.from({ length: 96 }, (_, i) => { const w = k.filter(x => Math.floor(x[0] / 3) === i); return { d, v: w.length ? mittel(w.map(x => x[1])) : null, t: hm(i * 15), lang: hm(i * 15) + uhrWort() + (w[0]?.[2] ? LL(', Schlaf', ', asleep') : '') }; });
 function stressText(d, s) {
@@ -1282,7 +1307,7 @@ function stressText(d, s) {
   if (t.temp >= 1.5 && t.atem >= 1.5) l.push(LL('Hauttemperatur und Atmung sind beide erhöht. Das kommt zum Beispiel vor, wenn ein Infekt anfängt, kann aber auch am warmen Zimmer liegen.', 'Skin temperature and breathing are both raised. This can happen when an infection is starting, but a warm bedroom can cause it too.'));
   return l.join(' ');
 }
-let FAKTOR; woerter(() => { FAKTOR = { ruhepuls: ['rhr', M.rhr.n, v => LL(`Ø ${de(v)} S/min`, `avg ${de(v)} bpm`)], schlafdauer: ['clock', M.dauer.n, (v, a) => { const e = Scores.empfehlung(a).join('–'); return LL(`Ø ${std(v)} Std., empfohlen ${e}`, `avg ${std(v)} h, recommended ${e}`); }], regelmaessigkeit: ['consist', LL('Regelmäßiger Schlaf', 'Regular sleep'), v => LL(`${de(Math.max(0, v))} von 100`, `${de(Math.max(0, v))} out of 100`)], schritte: ['steps', M.steps.n, v => LL(`Ø ${de(v)} am Tag`, `avg ${de(v)} per day`)], aktivzeit: ['flame', LL('Aktivzeit', 'Active time'), v => LL(`Ø ${hm(v)} Std. pro Woche`, `avg ${hm(v)} h per week`)] }; });
+let FAKTOR; woerter(() => { FAKTOR = { ruhepuls: ['rhr', M.rhrG.n, v => LL(`Ø ${de(v)} S/min`, `avg ${de(v)} bpm`)], schlafdauer: ['clock', M.dauer.n, (v, a) => { const e = Scores.empfehlung(a).join('–'); return LL(`Ø ${std(v)} Std., empfohlen ${e}`, `avg ${std(v)} h, recommended ${e}`); }], regelmaessigkeit: ['consist', LL('Regelmäßiger Schlaf', 'Regular sleep'), v => LL(`${de(Math.max(0, v))} von 100`, `${de(Math.max(0, v))} out of 100`)], schritte: ['steps', M.steps.n, v => LL(`Ø ${de(v)} am Tag`, `avg ${de(v)} per day`)], aktivzeit: ['flame', LL('Aktivzeit', 'Active time'), v => LL(`Ø ${hm(v)} Std. pro Woche`, `avg ${hm(v)} h per week`)] }; });
 function willkommen() {
   return `<header class="kopf"><span></span><span class="wort" style="margin:0">PULS</span><button data-seite="data" aria-label="${LL(`Profil und Einstellungen`, `Profile and settings`)}">${icon('gear', 24, '#fff', 1.8)}</button></header>${bereit ? `<div class="hero">${icon('heart', 70, 'var(--pos)', 1.2)}</div><div class="tip"><b>${LL(`Noch keine Daten`, `No data yet`)}</b><p>${LL(`Wähle eine Datei mit deinen Gesundheitsdaten aus. Die App erkennt selbst, was es ist.`, `Choose a file with your health data. The app recognises what it is on its own.`)}</p></div>${importKnopf()}<button class="btn" data-seite="data">${LL(`Von Hand eintragen`, `Enter by hand`)}</button>` : `<div class="hero" style="padding-top:120px">${icon('heart', 60, 'var(--pos)', 1.2)}<p class="mut" style="margin-top:16px">${LL(`Deine Daten werden geladen …`, `Loading your data …`)}</p></div>`}`;
 }
@@ -1390,9 +1415,9 @@ const ANSICHT = {
   recovery() {
     const d = datum, r = E[d]?.recovery; if (!r || !D.tage[d]) return kopf() + keinTag();
     const w = r.teilwerte, b = (k, p) => { const u = ueblich(k, d), v = M[k].g(d); if (v === null) return ''; return `<button class="zeile" data-trend="${k}">${icon(M[k].i, 22, '#ffffffa6', 1.5)}<span class="cap">${M[k].n}</span>${p === null || p === undefined ? '' : segs(p >= 60 ? 100 : p >= 40 ? 70 : 0)}<span class="v">${M[k].f(v)}<u>${M[k].e}</u><small>${u ? LL(`üblich ${M[k].f(u[0])}–${M[k].f(u[1])}`, `usual ${M[k].f(u[0])}–${M[k].f(u[1])}`) : ''}</small></span></button>`; };
-    return kopf() + held('recovery', d, LL('Erholung', 'Recovery'), r.wert === null ? '' : LL('50 = für dich normal', '50 = normal for you')) + `<div class="fac">${b('hrv', w.hrv)}${b('rhr', w.ruhepuls)}${b('sleep', w.schlaf === null ? null : w.schlaf >= 85 ? 100 : w.schlaf >= 60 ? 50 : 0)}${b('atem')}${b('temp')}<div class="leg"><span>${LL(`Schlaf zählt zur Hälfte, HRV und Ruhepuls je zu einem Viertel. Verglichen wird mit deinen letzten 28 Tagen.`, `Sleep counts for half, HRV and resting heart rate for a quarter each. The comparison is with your last 28 days.`)}</span></div></div>` + hinweise(r)
+    return kopf() + held('recovery', d, LL('Erholung', 'Recovery'), r.wert === null ? '' : LL('50 = für dich normal', '50 = normal for you')) + `<div class="fac">${b('hrv', w.hrv)}${b('rhrG', w.ruhepuls)}${b('sleep', w.schlaf === null ? null : w.schlaf >= 85 ? 100 : w.schlaf >= 60 ? 50 : 0)}${b('atem')}${b('temp')}<div class="leg"><span>${LL(`Schlaf zählt zur Hälfte, HRV und Ruhepuls je zu einem Viertel. Verglichen wird mit deinen letzten 28 Tagen, beim Ruhepuls mit den Werten von Google, weil die schon morgens feststehen.`, `Sleep counts for half, HRV and resting heart rate for a quarter each. The comparison is with your last 28 days. For resting heart rate it uses Google's values, because they are ready in the morning.`)}</span></div></div>` + hinweise(r)
       + `<h2>${LL(`Verlauf`, `History`)}</h2>` + verlauf('recovery') + verlauf('recovery', 30, LL('Erholung, 30 Tage', 'Recovery, 30 days')) + aufteilung('recovery', d, 30)
-      + verlauf('hrv', 30) + verlauf('rhr', 30) + (M.atem.g(d) !== null ? verlauf('atem', 30) : '') + monate('recovery');
+      + verlauf('hrv', 30) + verlauf('rhrG', 30) + (M.atem.g(d) !== null ? verlauf('atem', 30) : '') + monate('recovery');
   },
   strain() {
     const d = datum, r = E[d]?.strain; if (!r) return kopf() + keinTag();
@@ -1422,7 +1447,7 @@ const ANSICHT = {
     const d = datum, b = bio(d); if (!b) return kopf(1) + `<div class="hero">${blase(0, '<b class="num">–</b>')}</div><div class="tip"><b>${LL(`Noch kein biologisches Alter`, `No biological age yet`)}</b><p>${store.profil.geburtsdatum ? LL('Dafür braucht es mindestens 60 Tage mit Ruhepuls und Schlaf in den sechs Monaten davor.', 'This needs at least 60 days with resting heart rate and sleep in the six months before.') : LL('Dafür fehlt dein Geburtsdatum im Profil.', 'Your date of birth is missing in the profile.')}</p></div>${letzter && datum !== letzter ? `<button class="btn" data-tag="0">${LL('Zum letzten Tag', 'Go to the latest day')}</button>` : ''}`;
     const u = b.alter - b.echt, mx = Math.max(1, ...Object.values(b.jahre).map(x => Math.abs(x || 0))), jung = b.echt < 18;
     const f = k => { const j = b.jahre[k]; if (j === null) return `<div class="zeile">${icon(FAKTOR[k][0], 22, '#ffffffa6', 1.5)}<span class="cap">${FAKTOR[k][1]}</span><span class="v">–<small>${LL(`zu wenig Daten`, `not enough data`)}</small></span></div>`; const null_ = Math.abs(j) < .05, c = null_ ? 'var(--mut)' : j < 0 ? 'var(--pos)' : 'var(--warn)';
-      const ziel = { ruhepuls: 'data-trend="rhr"', schlafdauer: 'data-trend="dauer"', schritte: 'data-trend="steps"', regelmaessigkeit: E[d]?.schlaf && D.tage[d]?.schlaf_h ? 'data-fenster="regelmaessigkeit"' : '' }[k], tag = ziel ? 'button' : 'div';
+      const ziel = { ruhepuls: 'data-trend="rhrG"', schlafdauer: 'data-trend="dauer"', schritte: 'data-trend="steps"', regelmaessigkeit: E[d]?.schlaf && D.tage[d]?.schlaf_h ? 'data-fenster="regelmaessigkeit"' : '' }[k], tag = ziel ? 'button' : 'div';
       return `<${tag} class="faktor" ${ziel || ''}><div class="row">${icon(FAKTOR[k][0], 22, '#ffffffa6', 1.5)}<span class="grow"><b class="cap">${FAKTOR[k][1]}</b><br><span class="mut s">${FAKTOR[k][2](b.werte[k], b.echt)}</span></span><span class="num" style="color:${c}">${null_ ? '±' : j < 0 ? '−' : '+'}${de(Math.abs(j), 1)}</span>${ziel ? icon('next', 14, '#ffffff66', 2.2) : ''}</div><div class="waage"><i style="${j < 0 ? 'right' : 'left'}:50%;width:${Math.abs(j) / mx * 50}%;background:${c}"></i></div></${tag}>`; };
     const t = b.tempo, tx = lin(-1, 3, 14, 338);
     return kopf(1) + `<div class="hero">${blase(0, `<b class="num">${de(b.alter, 1)}</b><span class="cap">${LL(`Jahre`, `Years`)}</span>`)}<p style="margin-top:20px;font-size:19px;font-weight:600">${Math.abs(u) < .05 ? LL('Gleich wie dein echtes Alter', 'Same as your actual age') : LL(`${JAHRE(u)} ${u < 0 ? 'unter' : 'über'} deinem echten Alter`, `${JAHRE(u)} ${u < 0 ? 'below' : 'above'} your actual age`)}</p><p class="mut s" style="margin-top:4px">${LL(`Echt: ${de(b.echt, 1)} Jahre. Mögliche Spanne: ${de(b.von, 1)} bis ${de(b.bis, 1)}`, `Actual: ${de(b.echt, 1)} years. Possible range: ${de(b.von, 1)} to ${de(b.bis, 1)}`)}</p></div>
